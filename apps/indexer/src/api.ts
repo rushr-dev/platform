@@ -173,18 +173,20 @@ api.get('/tokens/:address/holders', async (c) => {
   return c.json({ holders, total: snapshot.holderCount }, 200, cache(5));
 });
 
-/** OHLCV. 1m is stored (5m/15m/1h/4h aggregated from it); 1s/15s/30s come from trades (last 24h). */
+/** OHLCV. 1m is stored (5m/15m/1h/4h/1d aggregated from it); 1s/15s/30s come from trades (last 24h). */
 api.get('/tokens/:address/candles', async (c) => {
   const token = addr(c.req.param('address'));
   const iv = c.req.query('interval') ?? '1m';
-  const hours = Math.min(Number(c.req.query('hours') ?? 24), 24 * 7);
+  // Hours of history: a week for minute charts, everything since launch (up to two years) for 1h and up.
+  const maxHours = ['1h', '4h', '1d'].includes(iv) ? 24 * 730 : 24 * 7;
+  const hours = Math.min(Number(c.req.query('hours') ?? 24) || 24, maxHours);
   const sub: Record<string, number> = { '1s': 1, '15s': 15, '30s': 30 };
   if (sub[iv]) {
     // Default windows keep responses small: 1s → 1h, 15s/30s → 6h (max 24h).
     const minutes = Math.min(Number(c.req.query('minutes') ?? (iv === '1s' ? 60 : 360)), 24 * 60);
     return c.json({ candles: await subMinuteCandles(c.var.sql, token, sub[iv], minutes) }, 200, cache(1));
   }
-  const intervals: Record<string, string> = { '1m': '1 minute', '5m': '5 minutes', '15m': '15 minutes', '1h': '1 hour', '4h': '4 hours' };
+  const intervals: Record<string, string> = { '1m': '1 minute', '5m': '5 minutes', '15m': '15 minutes', '1h': '1 hour', '4h': '4 hours', '1d': '1 day' };
   return c.json({ candles: await minuteCandles(c.var.sql, token, intervals[iv] ?? '1 minute', hours) }, 200, cache(2));
 });
 

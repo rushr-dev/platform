@@ -10,6 +10,7 @@ import { useMe } from '@/lib/members';
 import { useNow } from '@/lib/now';
 import {
   followRef,
+  useCallStats,
   useCallouts,
   useProfileMember,
   useRelationship,
@@ -28,6 +29,7 @@ import { PnlChart } from './pnl-chart';
 import { ShareCard, type ShareTarget } from '../share-card';
 import { CallCard } from '../calls-feed';
 import type { Callout } from '@/lib/callouts';
+import type { CallStats } from '@/lib/profile';
 import { MemberAvatar } from '../member-avatar';
 import { RunsOnBadge } from '../runs-on';
 import { iconSrc, TokenAvatar } from '../bits';
@@ -527,6 +529,7 @@ function Activity({ handle, wallet }: { handle: string | null; wallet: string | 
   const [side, setSide] = useState<'all' | 'buy' | 'sell'>('all');
   const [min, setMin] = useState(0);
   const callouts = useCallouts(handle);
+  const stats = useCallStats(handle);
   const trades = useWalletTrades(tab === 'tx' ? wallet : null);
   return (
     <section className="overflow-hidden rounded-2xl border border-white/[0.06] bg-surface">
@@ -564,7 +567,10 @@ function Activity({ handle, wallet }: { handle: string | null; wallet: string | 
         ) : callouts.state !== 'ready' ? (
           <Empty text="Calls show up here." sub="Each call with its stance, the market cap when it was posted, and the move since." />
         ) : (
-          <CalloutList items={callouts.data} />
+          <>
+            {stats.state === 'ready' && <CallRecord s={stats.data} />}
+            <CalloutList items={callouts.data} />
+          </>
         )
       ) : trades.state === 'loading' ? (
         <Rows />
@@ -610,6 +616,45 @@ function TradeList({ items }: { items: WalletTrade[] }) {
   );
 }
 
+/**
+ * The call record above the list: hit rate (bullish calls that reached 2x after posting), the median call's peak,
+ * how many are green today, and the best call. Shown once there's a bullish call with a price to score.
+ */
+function CallRecord({ s }: { s: CallStats }) {
+  if (!s.scored) return null;
+  const pct = (r: number | null) => (r == null ? '—' : `${Math.round(r * 100)}%`);
+  const move = (p: number | null) => (p == null ? '—' : `${p >= 0 ? '+' : ''}${p >= 1000 ? countFmt(Math.round(p)) : Math.round(p)}%`);
+  const cells: [string, string, string][] = [
+    ['Hit 2x', pct(s.hitRate), `${s.hit2x} of ${s.scored} calls`],
+    ['Median peak', move(s.medianPeakPct), 'after the call'],
+    ['Green now', pct(s.greenNowRate), 'above the call price'],
+  ];
+  return (
+    <div className="border-b border-white/[0.05] p-3">
+      <div className="grid grid-cols-3 gap-2">
+        {cells.map(([label, value, sub]) => (
+          <div key={label} className="rounded-xl bg-white/[0.03] px-2.5 py-2">
+            <div className="text-[11px] text-muted">{label}</div>
+            <div className="font-mono text-base font-semibold">{value}</div>
+            <div className="truncate text-[10px] text-muted/80">{sub}</div>
+          </div>
+        ))}
+      </div>
+      {s.best && (
+        <Link href={`/token/${s.best.token}`} className="mt-2 flex items-center justify-between rounded-xl bg-go/[0.06] px-2.5 py-2 text-xs hover:bg-go/[0.1]">
+          <span className="text-muted">
+            Best call <span className="font-semibold text-ink">${s.best.symbol ?? short(s.best.token)}</span>
+          </span>
+          <span className="font-mono font-semibold text-go">peak {move(s.best.peakPct)}</span>
+        </Link>
+      )}
+      <div className="mt-2 text-[10px] text-muted/70">
+        {s.bullish} bullish · {s.bearish} bearish. Peaks use the highest 1-minute candle after each bullish call.
+      </div>
+    </div>
+  );
+}
+
 /** The member's calls, as cards like the feed's: stance, take, market cap at the call, move since, likes and comments. */
 function CalloutList({ items }: { items: Callout[] }) {
   const now = useNow(Date.now());
@@ -617,7 +662,7 @@ function CalloutList({ items }: { items: Callout[] }) {
   return (
     <ul className="max-h-[48rem] space-y-2 overflow-y-auto overscroll-contain p-2">
       {items.map((c) => (
-        <CallCard key={c.id} c={c} nowMs={now} showToken />
+        <CallCard key={c.id} c={c} nowMs={now} showToken showPeak />
       ))}
     </ul>
   );

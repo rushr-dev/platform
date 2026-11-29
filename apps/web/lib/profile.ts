@@ -187,6 +187,24 @@ export function useCallouts(ref: string | null): Loadable<Callout[]> {
   return useJson(ref ? `${V1}/members/${encodeURIComponent(ref)}/callouts` : null, (b) => (b as { items?: Callout[] }).items ?? null);
 }
 
+/** A member's call record (GET /members/:ref/callouts/stats): hit rate at 2x, median peak, best call. */
+export interface CallStats {
+  calls: number;
+  bullish: number;
+  bearish: number;
+  /** Bullish calls with a price at post, the ones the rates below cover. */
+  scored: number;
+  hit2x: number;
+  hitRate: number | null;
+  medianPeakPct: number | null;
+  greenNowRate: number | null;
+  best: { id: string; token: string; symbol: string | null; createdAt: string; peakPct: number } | null;
+}
+
+export function useCallStats(ref: string | null): Loadable<CallStats> {
+  return useJson(ref ? `${V1}/members/${encodeURIComponent(ref)}/callouts/stats` : null, (b) => (b as CallStats | null) ?? null);
+}
+
 /** Follow state for a profile; `self` hides the button on your own profile. */
 export function useRelationship(ref: string | null, signedIn: boolean) {
   const [state, setState] = useState<{ self: boolean; following: boolean; followedBy: boolean } | null>(null);

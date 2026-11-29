@@ -332,6 +332,45 @@ social.get('/members/:ref/callouts', async (c) => {
   return c.json({ items, next: nextCursor(items, n) }, 200, publicCache(5));
 });
 
+/**
+ * A member's call record (public, cached): how many calls, and for bullish calls with a price at post, how high
+ * each went after posting (the highest 1-minute candle high over the price at post, as on Best calls and the Rush
+ * board). "Hit" means the call reached 2x; "green now" means the price today is above the price at the call.
+ */
+social.get('/members/:ref/callouts/stats', async (c) => {
+  const m = await targetMember(c);
+  const sql = c.var.sql;
+  const rows = await sql<{ id: string; stance: 'bullish' | 'bearish'; token: string; symbol: string | null; created_at: Date; base: number | null; now: number | null; peak: number | null }[]>`
+    select c.id, c.stance, c.token, t.symbol, c.created_at, c.price_at_post_usd::float8 as base, t.price_usd::float8 as now,
+      case when c.stance = 'bullish' and c.price_at_post_usd > 0 then
+        (select max(k.high) from candles k where k.token = c.token and k.interval = '1m' and k.bucket >= date_trunc('minute', c.created_at))::float8
+      end as peak
+    from callouts c left join tokens t on t.address = c.token
+    where c.author_id = ${m.id} and c.deleted_at is null and c.hidden_at is null`;
+  const scored = rows
+    .filter((r) => r.stance === 'bullish' && r.base && r.peak != null)
+    .map((r) => ({ ...r, x: Math.max(r.peak! / r.base!, r.now != null ? r.now / r.base! : 0) }));
+  const xs = scored.map((r) => r.x).sort((a, b) => a - b);
+  const median = xs.length ? (xs.length % 2 ? xs[(xs.length - 1) / 2]! : (xs[xs.length / 2 - 1]! + xs[xs.length / 2]!) / 2) : null;
+  const best = scored.reduce<(typeof scored)[number] | null>((b, r) => (!b || r.x > b.x ? r : b), null);
+  const withNow = scored.filter((r) => r.now != null);
+  return c.json(
+    {
+      calls: rows.length,
+      bullish: rows.filter((r) => r.stance === 'bullish').length,
+      bearish: rows.filter((r) => r.stance === 'bearish').length,
+      scored: scored.length,
+      hit2x: scored.filter((r) => r.x >= 2).length,
+      hitRate: scored.length ? scored.filter((r) => r.x >= 2).length / scored.length : null,
+      medianPeakPct: median != null ? (median - 1) * 100 : null,
+      greenNowRate: withNow.length ? withNow.filter((r) => r.now! > r.base!).length / withNow.length : null,
+      best: best ? { id: best.id, token: best.token, symbol: best.symbol, createdAt: best.created_at, peakPct: (best.x - 1) * 100 } : null,
+    },
+    200,
+    publicCache(30),
+  );
+});
+
 social.get('/tokens/:address/callouts', async (c) => {
   const token = c.req.param('address').toLowerCase();
   if (!isAddr(token)) throw fail(422, 'invalid_field', 'Bad token address.');

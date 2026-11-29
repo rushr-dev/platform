@@ -36,10 +36,12 @@ import type { Tx } from '@/lib/trades';
  * Seconds per candle. 1s and 30s are built in the browser from the trade list (the API stores
  * 1m candles); the rest come from the API's candle endpoint.
  */
-const INTERVALS = { '1s': 1, '30s': 30, '1m': 60, '5m': 300, '15m': 900, '1h': 3600, '4h': 14400 } as const;
+const INTERVALS = { '1s': 1, '30s': 30, '1m': 60, '5m': 300, '15m': 900, '1h': 3600, '4h': 14400, '1d': 86400 } as const;
 type Interval = keyof typeof INTERVALS;
 const FROM_TRADES = new Set<Interval>(['1s', '30s']);
-const HOURS: Partial<Record<Interval, number>> = { '1m': 24, '5m': 72, '15m': 168, '1h': 168, '4h': 168 };
+/** History per interval: minute charts stay short; 1h, 4h and 1D go back to launch (the API caps at two years). */
+const ALL = 24 * 730;
+const HOURS: Partial<Record<Interval, number>> = { '1m': 24, '5m': 72, '15m': 168, '1h': 24 * 30, '4h': ALL, '1d': ALL };
 
 /** Candle width plus gap, in CSS pixels, when a view is framed; and empty bars kept right of the latest. */
 const BAR_SPACING = 7;
