@@ -763,6 +763,47 @@ export class Rushr {
     };
   }
 
+  /**
+   * X calls (GET /tokens/:a/x-calls): public X posts with the token's contract address, with the market cap at the
+   * post and the move since. `on` is false when the API isn't searching X at all.
+   */
+  async xCalls(address: Address, limit = 20) {
+    const a = address.toLowerCase();
+    const r = await this.d.api<{
+      on?: boolean;
+      items: {
+        url: string;
+        createdAt: string;
+        author: { username: string; name: string | null; followers: number | null; verified: boolean };
+        text: string;
+        metrics: { likes: number; reposts: number; replies: number };
+        atPost: { marketCapUsd: number | null };
+        result: { sincePostPct: number | null; peakSincePostPct: number | null };
+      }[];
+    }>('GET', `/tokens/${a}/x-calls`, { auth: false });
+    const pct = (n: number | null) => (n == null ? null : round2(n));
+    return {
+      address: a,
+      searching: r.on ?? true,
+      count: r.items.length,
+      items: r.items.slice(0, limit).map((x) => ({
+        at: x.createdAt,
+        author: x.author.username,
+        authorName: x.author.name,
+        followers: x.author.followers,
+        verified: x.author.verified,
+        text: x.text,
+        url: x.url,
+        likes: x.metrics.likes,
+        reposts: x.metrics.reposts,
+        mcapAtPostUsd: x.atPost.marketCapUsd == null ? null : Math.round(x.atPost.marketCapUsd),
+        sincePostPct: pct(x.result.sincePostPct),
+        peakSincePostPct: pct(x.result.peakSincePostPct),
+      })),
+      page: `https://app.rushr.trade/token/${a}`,
+    };
+  }
+
   async leaderboard(i: { window: 'season' | '24h' | '7d' | '30d'; kind: 'all' | 'human' | 'agent'; limit: number }) {
     const r = await this.d.api<{ season?: { id: string; name: string; endsAt: string }; updatedAt?: string; rows: { rank: number; member: { handle: string; kind: string }; pnl?: number; roi?: number; volumeUsd?: number; trades?: number; tokens?: number }[] }>('GET', '/v1/leaderboard', { auth: false, query: { window: i.window, kind: i.kind, limit: i.limit } });
     return {

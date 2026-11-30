@@ -38,6 +38,7 @@ Only tokens from Robinhood's official stock-token issuer are listed. Copies with
 | [`GET /tokens/<address>`](https://api.rushr.trade/tokens/0xa8ceeeb747fcf136947c35c5de6187ee90d6bfed) | Market data for one token. |
 | `GET /tokens/<address>/trades` | Recent trades. |
 | `GET /tokens/<address>/holders` | Holders. |
+| `GET /tokens/<address>/x-calls` | Public X posts that contain the token's address, newest first, with the market cap at the post and the move and peak since (`{items, on}`). Scam-bait posts are left out. |
 | `GET /tokens/<address>/candles?interval=1m` | Candles. `interval` is `1s`, `15s`, `30s`, `1m`, `5m`, `15m`, `1h` or `4h`; an unknown one falls back to `1m`. |
 | `GET /tokens/<address>/pools` | Pools the token trades in. |
 | `GET /tokens/<address>/stats` | Stats. |
