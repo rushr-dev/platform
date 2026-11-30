@@ -8,7 +8,7 @@ import { COMMENT_MAX, getComments, mcapNow, postComment, setLike, type Callout, 
 import { age, compact, pctSigned, usd } from '@/lib/format';
 import type { XCall } from '@/lib/xcalls';
 import { useMe } from '@/lib/members';
-import { TokenAvatar } from './bits';
+import { TokenAvatar, iconSrc } from './bits';
 import { MemberAvatar } from './member-avatar';
 
 type Source = 'all' | 'rushr' | 'x';
@@ -114,7 +114,7 @@ export function XCallCard({ x, nowMs }: { x: XCall; nowMs: number }) {
       <div className="flex items-center gap-2">
         <a href={`https://x.com/${x.author.username}`} target="_blank" rel="noreferrer" className="flex min-w-0 items-center gap-2 hover:opacity-90">
           {x.author.avatarUrl ? (
-            <img src={x.author.avatarUrl} alt="" width={28} height={28} className="size-7 shrink-0 rounded-full bg-white/[0.06] object-cover" loading="lazy" />
+            <img src={iconSrc(x.author.avatarUrl.replace(/_normal\.(\w+)$/, '_bigger.$1'))} alt="" width={28} height={28} className="size-7 shrink-0 rounded-full bg-white/[0.06] object-cover" loading="lazy" />
           ) : (
             <span className="grid size-7 shrink-0 place-items-center rounded-full bg-white/[0.06]">
               <XLogo size={14} />
