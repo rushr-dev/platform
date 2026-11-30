@@ -24,6 +24,7 @@ import { AboutCard, PositionCard, ThesisBox } from './simple-rail';
 import { SafetyGrid } from './safety-grid';
 import { useTokenCallouts, type Callout } from '@/lib/callouts';
 import { CallsFeed } from './calls-feed';
+import { useTokenXCalls, type XCall } from '@/lib/xcalls';
 import { FomoTheses, thesisCount } from './fomo-theses';
 import { useTokenFomo } from '@/lib/fomo';
 import { useEthUsd } from '@/lib/profile';
@@ -78,6 +79,9 @@ export function TokenView({
   const [tab, setTab] = useState<Tab>('trades');
   // Members' calls on this token: the feed column (or Calls tab) and the chart markers.
   const calls = useTokenCallouts(t.address);
+  // X posts with the token's contract address, shown in the same Calls list.
+  const xcalls = useTokenXCalls(t.address);
+  const callsTotal = calls.items == null && xcalls == null ? null : (calls.items?.length ?? 0) + (xcalls?.length ?? 0);
   // FOMO theses and big FOMO trades: chart markers, and the theses also as a list next to the calls.
   const fomo = useTokenFomo(t.address);
   const theses = thesisCount(fomo);
@@ -145,12 +149,12 @@ export function TokenView({
       tab={tab}
       setTab={setTab}
       holdersCount={t.holders}
-      callsCount={calls.items?.length ?? null}
+      callsCount={callsTotal}
       thesesCount={theses}
       body={
         <>
           {tab === 'fomo' && <FomoTheses symbol={t.symbol} items={fomo} serverNow={serverNow} />}
-          {tab === 'calls' && <CallsPanel symbol={t.symbol} items={calls.items} selected={selectedCall} onSelect={setSelectedCall} serverNow={serverNow} />}
+          {tab === 'calls' && <CallsPanel symbol={t.symbol} items={calls.items} xItems={xcalls} selected={selectedCall} onSelect={setSelectedCall} serverNow={serverNow} />}
           {tab === 'trades' && <TradesTable trades={trades} ctx={ctx} supply={supply} serverNow={serverNow} maker={maker} onMaker={showMaker} />}
           {tab === 'holders' && (
             <HoldersTab
@@ -201,7 +205,7 @@ export function TokenView({
                   <h2 className="sr-only">Calls on ${t.symbol}</h2>
                   {(
                     [
-                      ['calls', 'Calls', calls.items?.length ?? null],
+                      ['calls', 'Calls', callsTotal],
                       ['fomo', 'FOMO theses', theses],
                     ] as const
                   ).map(([id, label, n]) => (
@@ -224,14 +228,14 @@ export function TokenView({
                   {column === 'fomo' ? (
                     <FomoTheses symbol={t.symbol} items={fomo} serverNow={serverNow} />
                   ) : (
-                    <CallsPanel symbol={t.symbol} items={calls.items} selected={selectedCall} onSelect={setSelectedCall} serverNow={serverNow} />
+                    <CallsPanel symbol={t.symbol} items={calls.items} xItems={xcalls} selected={selectedCall} onSelect={setSelectedCall} serverNow={serverNow} />
                   )}
                 </div>
               </>
             ) : (
               <button type="button" onClick={() => setCallsOpen(true)} aria-label="Show calls" className="flex h-full flex-col items-center gap-2 py-3 text-xs text-muted hover:text-ink">
                 <CaretRight size={14} />
-                <span className="[writing-mode:vertical-rl]">Calls{calls.items?.length ? ` · ${calls.items.length}` : ''}</span>
+                <span className="[writing-mode:vertical-rl]">Calls{callsTotal ? ` · ${callsTotal}` : ''}</span>
               </button>
             )}
           </section>
@@ -909,9 +913,9 @@ function DevStat({ k, v, bad, good }: { k: string; v: string; bad?: boolean; goo
 type Tab = 'trades' | 'calls' | 'fomo' | 'holders' | 'traders' | 'early' | 'bubbles' | 'dev';
 
 /** The calls feed with its own clock (time-ago labels), so the page doesn't re-render every second. */
-function CallsPanel(props: { symbol: string; items: Callout[] | null; selected: string | null; onSelect: (id: string | null) => void; serverNow: number }) {
+function CallsPanel(props: { symbol: string; items: Callout[] | null; xItems: XCall[] | null; selected: string | null; onSelect: (id: string | null) => void; serverNow: number }) {
   const nowMs = useNow(props.serverNow);
-  return <CallsFeed symbol={props.symbol} items={props.items} selected={props.selected} onSelect={props.onSelect} nowMs={nowMs} />;
+  return <CallsFeed symbol={props.symbol} items={props.items} xItems={props.xItems} selected={props.selected} onSelect={props.onSelect} nowMs={nowMs} />;
 }
 
 /** A boolean remembered in this browser (e.g. whether the calls column is open). */

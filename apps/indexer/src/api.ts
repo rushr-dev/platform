@@ -17,6 +17,7 @@ import { PAUSED_BODY, readPause } from './pause';
 import { TRANSPARENCY_CACHE_S, transparency } from './transparency';
 import { STOCKS_CACHE_S, stocksList } from './stocks';
 import { tokenFomo } from './fomo';
+import { OPEN_EVERY_MIN, searchToken, tokenXCalls, xOn } from './xcalls';
 import { readTrending } from './trending';
 import { PNL_RANGES, walletPnlHistory, walletTrades, type PnlRange } from './wallet-history';
 
@@ -188,6 +189,33 @@ api.get('/tokens/:address/candles', async (c) => {
   }
   const intervals: Record<string, string> = { '1m': '1 minute', '5m': '5 minutes', '15m': '15 minutes', '1h': '1 hour', '4h': '4 hours', '1d': '1 day' };
   return c.json({ candles: await minuteCandles(c.var.sql, token, intervals[iv] ?? '1 minute', hours) }, 200, cache(2));
+});
+
+/**
+ * X calls on this token (xcalls.ts): public X posts with its contract address, newest first. Opening the page also
+ * starts a search in the background (at most every 10 minutes per token, within the daily cap), so new posts show
+ * on the next poll.
+ */
+api.get('/tokens/:address/x-calls', async (c) => {
+  const token = addr(c.req.param('address'));
+  if (!/^0x[0-9a-f]{40}$/.test(token)) return c.json({ error: 'bad address' }, 422);
+  const items = await tokenXCalls(c.var.sql, token);
+  if (xOn(c.env)) {
+    c.executionCtx.waitUntil(
+      (async () => {
+        const sql = postgres(dbUrl(c.env), { max: 1, fetch_types: false, prepare: false });
+        try {
+          const known = await sql`select 1 from tokens where address = ${token}`;
+          if (known.length) await searchToken(sql, c.env, token, OPEN_EVERY_MIN);
+        } catch (err) {
+          console.error('x search', token, String(err).slice(0, 200));
+        } finally {
+          await sql.end({ timeout: 5 });
+        }
+      })(),
+    );
+  }
+  return c.json({ items, on: xOn(c.env) }, 200, cache(30));
 });
 
 /** FOMO theses and large FOMO buys/sells on this token (fomo.ts), newest first, for chart markers. */

@@ -31,6 +31,10 @@ export interface Env {
   FOMO_POLL_MINUTES?: string;
   /** Cap on pools in the pair-swap socket subscription (default 75). */
   PAIR_SUB_MAX?: string;
+  /** X app-only bearer token (secret) for X calls (xcalls.ts): recent search of posts with a token's address. Unset = off. */
+  X_BEARER_TOKEN?: string;
+  /** Most X reads may cost per UTC day, in US dollars (default 5). */
+  X_DAILY_CAP_USD?: string;
   /** x402 paid data (x402.ts): Priors facilitator merchant key (secret). Unset = paid routes answer 503. */
   PRIORS_API_KEY?: string;
   /** Where x402 payments go (USDG on Robinhood Chain): the address registered with the facilitator. */

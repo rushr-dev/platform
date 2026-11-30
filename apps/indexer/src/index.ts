@@ -1,7 +1,8 @@
 import { Hono } from 'hono';
 import { refreshRaetoRecords } from './agents/raeto';
 import { pollFomo, refreshTokenTheses } from './fomo';
-import { refreshTrending } from './trending';
+import { sweepTrending, xOn, xUsage } from './xcalls';
+import { readTrending, refreshTrending } from './trending';
 import { applyQHooks, applyQHooksMarkets, fetchQHooksLaunches, fetchQHooksMarkets } from './qhooks-sync';
 import { LAUNCHPADS } from '@rushr/core';
 import { cors } from 'hono/cors';
@@ -104,6 +105,16 @@ app.use('/admin/*', async (c, next) => {
 // The off switch (pause.ts, scripts/indexer-switch.sh). pause: store the flag, stop the poller and close its
 // Alchemy socket. resume: clear the flag and start the poller from its cursor (catch-up is capped in poller.ts).
 // Queue delivery is paused and resumed by the script with wrangler; the consumers also hold messages back.
+/** X calls usage today: posts and users read, searches, dollars spent against the daily cap. */
+app.get('/admin/x/usage', async (c) => {
+  const sql = postgres(dbUrl(c.env), { max: 1, fetch_types: false, prepare: false });
+  try {
+    return c.json(await xUsage(sql, c.env));
+  } finally {
+    c.executionCtx.waitUntil(sql.end({ timeout: 5 }));
+  }
+});
+
 app.get('/admin/indexer/state', async (c) => {
   const sql = postgres(dbUrl(c.env), { max: 1, fetch_types: false, prepare: false });
   try {
@@ -627,6 +638,20 @@ export default {
         await refreshTrending(sql);
       } catch (err) {
         console.error('trending refresh failed', err);
+      } finally {
+        await sql.end({ timeout: 5 });
+      }
+    }
+    // X calls (xcalls.ts): every 30 minutes, search X for the top trending tokens (each at most every 30 minutes,
+    // only new posts, stops at the daily cap). Featured tokens are skipped unless they trend.
+    if (xOn(env) && minute % 30 === 7) {
+      const sql = postgres(dbUrl(env), { max: 1, fetch_types: false, prepare: false });
+      try {
+        const { rows } = await readTrending(sql);
+        const r = await sweepTrending(sql, env, rows.filter((x) => !x.featured || x.volume1h > 0).map((x) => x.token));
+        if (r.searched) console.log(`x calls: ${r.searched} tokens searched, ${r.added} new posts`);
+      } catch (err) {
+        console.error('x sweep failed', err);
       } finally {
         await sql.end({ timeout: 5 });
       }

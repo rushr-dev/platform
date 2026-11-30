@@ -2,33 +2,68 @@
 
 import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
-import { ChatCircle, Heart, Robot } from '@phosphor-icons/react';
+import { ArrowsClockwise, ChatCircle, Heart, Robot, SealCheck, XLogo } from '@phosphor-icons/react';
 import { auth, useAuth } from '@/lib/auth';
 import { COMMENT_MAX, getComments, mcapNow, postComment, setLike, type Callout, type CalloutComment } from '@/lib/callouts';
-import { age, pctSigned, usd } from '@/lib/format';
+import { age, compact, pctSigned, usd } from '@/lib/format';
+import type { XCall } from '@/lib/xcalls';
 import { useMe } from '@/lib/members';
 import { TokenAvatar } from './bits';
 import { MemberAvatar } from './member-avatar';
 
+type Source = 'all' | 'rushr' | 'x';
+
 /**
- * "Calls on $TOKEN": members' public takes on this token, newest first. Each card shows the
- * author, stance, the market cap at the call and the move since, whether the author bought, and
- * likes and comments. Selecting a card highlights its marker on the chart.
+ * "Calls on $TOKEN": members' public takes on this token and X posts with its contract address, newest first.
+ * Each Rushr card shows the author, stance, the market cap at the call and the move since, whether the author
+ * bought, and likes and comments; selecting one highlights its marker on the chart. X cards link to the post.
  */
 export function CallsFeed({
   symbol,
-  items,
+  items: rushr,
+  xItems = null,
   selected,
   onSelect,
   nowMs,
 }: {
   symbol: string;
   items: Callout[] | null;
+  /** X posts with the token's address (null while loading or when not shown). */
+  xItems?: XCall[] | null;
   selected: string | null;
   onSelect: (id: string | null) => void;
   nowMs: number;
 }) {
-  if (items == null)
+  const [source, setSource] = useState<Source>('all');
+  const hasX = !!xItems?.length;
+  const shown: Source = hasX ? source : 'rushr';
+  const items = shown === 'x' ? [] : rushr;
+  const xs = shown === 'rushr' ? [] : (xItems ?? []);
+  const filter = hasX && (
+    <div className="flex items-center gap-1 px-2 pt-2" role="tablist" aria-label="Call source">
+      {(
+        [
+          ['all', 'All', (rushr?.length ?? 0) + xItems!.length],
+          ['rushr', 'Rushr', rushr?.length ?? 0],
+          ['x', 'X', xItems!.length],
+        ] as const
+      ).map(([id, label, n]) => (
+        <button
+          key={id}
+          type="button"
+          role="tab"
+          aria-selected={shown === id}
+          onClick={() => setSource(id)}
+          className={`flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium ${shown === id ? 'bg-white/[0.08] text-ink' : 'text-muted hover:text-ink'}`}
+        >
+          {id === 'x' && <XLogo size={10} weight="bold" />}
+          {label}
+          <span className="font-mono text-muted">{n}</span>
+        </button>
+      ))}
+    </div>
+  );
+  if (rushr == null && shown !== 'x')
     return (
       <ul className="space-y-2 p-2" aria-busy>
         {[0, 1, 2].map((i) => (
@@ -36,7 +71,7 @@ export function CallsFeed({
         ))}
       </ul>
     );
-  if (!items.length)
+  if (!items!.length && !xs.length)
     return (
       <div className="grid h-full min-h-40 place-items-center p-6 text-center">
         <p className="text-sm text-muted">
@@ -46,12 +81,73 @@ export function CallsFeed({
         </p>
       </div>
     );
+  // One list, newest first: Rushr calls and X posts interleaved by time.
+  const merged = [
+    ...(items ?? []).map((c) => ({ kind: 'rushr' as const, at: Date.parse(c.createdAt), c })),
+    ...xs.map((x) => ({ kind: 'x' as const, at: Date.parse(x.createdAt), x })),
+  ].sort((a, b) => b.at - a.at);
   return (
-    <ul className="space-y-2 p-2">
-      {items.map((c) => (
-        <CallCard key={c.id} c={c} active={selected === c.id} onSelect={() => onSelect(selected === c.id ? null : c.id)} nowMs={nowMs} />
-      ))}
-    </ul>
+    <>
+      {filter}
+      <ul className="space-y-2 p-2">
+        {merged.map((m) =>
+          m.kind === 'rushr' ? (
+            <CallCard key={m.c.id} c={m.c} active={selected === m.c.id} onSelect={() => onSelect(selected === m.c.id ? null : m.c.id)} nowMs={nowMs} />
+          ) : (
+            <XCallCard key={`x${m.x.id}`} x={m.x} nowMs={nowMs} />
+          ),
+        )}
+      </ul>
+    </>
+  );
+}
+
+/**
+ * A public X post that names this token's contract address. Shown as posted (author, text, time, link to the
+ * post on X), with the same market-cap-at-post and move-since numbers as a Rushr call.
+ */
+export function XCallCard({ x, nowMs }: { x: XCall; nowMs: number }) {
+  const since = x.result.sincePostPct;
+  const peak = x.result.peakSincePostPct;
+  return (
+    <li className="rounded-xl border border-white/[0.06] bg-bg/40 p-3 transition hover:border-white/15">
+      <div className="flex items-center gap-2">
+        <a href={`https://x.com/${x.author.username}`} target="_blank" rel="noreferrer" className="flex min-w-0 items-center gap-2 hover:opacity-90">
+          {x.author.avatarUrl ? (
+            <img src={x.author.avatarUrl} alt="" width={28} height={28} className="size-7 shrink-0 rounded-full bg-white/[0.06] object-cover" loading="lazy" />
+          ) : (
+            <span className="grid size-7 shrink-0 place-items-center rounded-full bg-white/[0.06]">
+              <XLogo size={14} />
+            </span>
+          )}
+          <span className="min-w-0 truncate text-sm font-medium">{x.author.name ?? x.author.username}</span>
+          {x.author.verified && <SealCheck size={13} weight="fill" className="shrink-0 text-sky-400" aria-label="Verified on X" />}
+          <span className="min-w-0 truncate text-xs text-muted">@{x.author.username}</span>
+        </a>
+        <a href={x.url} target="_blank" rel="noreferrer" className="ml-auto flex shrink-0 items-center gap-1 text-[11px] text-muted hover:text-ink" title="Open on X">
+          <XLogo size={11} weight="bold" />
+          {age(new Date(x.createdAt).getTime(), nowMs)}
+        </a>
+      </div>
+      <p className="mt-1.5 whitespace-pre-line break-words text-sm text-ink/90">{x.text}</p>
+      <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[11px] text-muted">
+        {x.atPost.marketCapUsd != null && <span>posted at {usd(x.atPost.marketCapUsd)} MC</span>}
+        {peak != null && peak > 0 && <span className="rounded bg-go/10 px-1.5 py-0.5 font-medium text-go">peak {pctSigned(peak, 0)}</span>}
+        {since != null && <span className={since >= 0 ? 'text-go' : 'text-risk-high'}>{pctSigned(since, 0)} since</span>}
+      </div>
+      <div className="mt-2 flex items-center gap-4 text-xs text-muted">
+        <span className="flex items-center gap-1" title="Likes on X">
+          <Heart size={14} /> {compact(x.metrics.likes)}
+        </span>
+        <span className="flex items-center gap-1" title="Reposts on X">
+          <ArrowsClockwise size={14} /> {compact(x.metrics.reposts)}
+        </span>
+        {x.author.followers != null && <span title="Followers on X">{compact(x.author.followers)} followers</span>}
+        <a href={x.url} target="_blank" rel="noreferrer" className="ml-auto hover:text-ink">
+          View on X
+        </a>
+      </div>
+    </li>
   );
 }
 
