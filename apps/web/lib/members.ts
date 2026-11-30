@@ -96,6 +96,25 @@ export async function createMe(body: { handle: string; inviteCode?: string | nul
   }
 }
 
+/**
+ * Copies the X account linked in Privy onto the member (POST /v1/me/x/sync): the API reads it from Privy itself,
+ * so a handle can't be claimed without owning the X account. Clears it after an unlink.
+ */
+export async function syncX(): Promise<Member | null> {
+  try {
+    const r = await authed('/me/x/sync', { method: 'POST' });
+    if (!r.ok) {
+      await r.body?.cancel();
+      return null;
+    }
+    const { member } = (await r.json()) as { member: Member };
+    setMe({ status: 'registered', member });
+    return member;
+  } catch {
+    return null;
+  }
+}
+
 export type InviteStatus = 'valid' | 'used' | 'expired' | 'revoked' | 'unknown';
 
 /** Checks a code without claiming it. Null when the API can't say. */

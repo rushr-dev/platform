@@ -27,6 +27,11 @@ export default function Privacy() {
             through Privy, and your Rushr user ID.
           </li>
           <li>
+            <strong>X account:</strong> if you sign in with X or link it, we keep your X username and profile picture,
+            and show the username on your public profile. We don&apos;t post for you or read your posts or DMs.
+            Unlink it in Edit profile and we remove it.
+          </li>
+          <li>
             <strong>Wallet:</strong> your embedded wallet&apos;s public address. Your trades are signed in your browser by
             your Privy embedded wallet; we never receive or store your private key.
           </li>

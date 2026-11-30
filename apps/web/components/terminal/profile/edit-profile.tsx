@@ -1,7 +1,9 @@
 'use client';
 
 import { useRef, useState } from 'react';
-import { UploadSimple } from '@phosphor-icons/react';
+import { UploadSimple, XLogo } from '@phosphor-icons/react';
+import { auth, useAuth } from '@/lib/auth';
+import { syncX } from '@/lib/members';
 import { patchMe, uploadImage, type ProfileMember } from '@/lib/profile';
 import { Modal } from './modal';
 
@@ -79,6 +81,7 @@ export function EditProfile({ member, onClose, onSaved }: { member: ProfileMembe
             className="mt-1 w-full rounded-xl border border-white/[0.08] bg-bg px-3 py-2.5 text-sm outline-none focus:border-white/25"
           />
         </label>
+        <XAccount linked={member.x?.username ?? null} onChanged={onSaved} onError={setError} />
         {error && <p role="alert" className="text-xs text-risk-high">{error}</p>}
         <div className="grid grid-cols-2 gap-2 pt-1">
           <button type="button" onClick={onClose} className="rounded-xl border border-white/[0.08] py-2.5 text-sm text-muted hover:text-ink">
@@ -90,6 +93,51 @@ export function EditProfile({ member, onClose, onSaved }: { member: ProfileMembe
         </div>
       </form>
     </Modal>
+  );
+}
+
+/**
+ * Link or unlink the member's X account. Linking goes through X's own sign-in (Privy, full-page redirect), so a
+ * profile can only show an X handle its owner controls; the page syncs it onto the member when the user returns.
+ */
+function XAccount({ linked, onChanged, onError }: { linked: string | null; onChanged: () => void; onError: (e: string | null) => void }) {
+  const { user } = useAuth();
+  const [busy, setBusy] = useState(false);
+  const unlink = async () => {
+    setBusy(true);
+    onError(null);
+    try {
+      await auth.unlinkX();
+      await syncX();
+      onChanged();
+    } catch {
+      onError("Couldn't unlink X. If you signed in with X, add an email or wallet first.");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="flex items-center justify-between gap-3 rounded-xl border border-white/[0.08] px-3 py-2.5">
+      <span className="flex min-w-0 items-center gap-2 text-sm">
+        <XLogo size={16} weight="bold" />
+        {linked ? (
+          <a href={`https://x.com/${linked}`} target="_blank" rel="noreferrer" className="truncate text-ink hover:underline">
+            @{linked}
+          </a>
+        ) : (
+          <span className="text-muted">Show your X account on your profile</span>
+        )}
+      </span>
+      {linked ? (
+        <button type="button" disabled={busy || !user?.twitter} onClick={() => void unlink()} className="shrink-0 text-xs text-muted hover:text-risk-high disabled:opacity-50">
+          {busy ? 'Unlinking…' : 'Unlink'}
+        </button>
+      ) : (
+        <button type="button" onClick={() => auth.linkX()} className="shrink-0 rounded-lg bg-white/[0.06] px-3 py-1.5 text-xs font-semibold text-ink hover:bg-white/10">
+          Link X
+        </button>
+      )}
+    </div>
   );
 }
 

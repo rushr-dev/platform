@@ -13,7 +13,8 @@ import { clearHint, writeHint } from './session-hint';
 export interface AuthUser {
   id: string;
   email: string | null;
-  twitter: { username: string; avatar: string | null } | null;
+  /** X account linked in Privy (sign-in with X, or linked later). `subject` is X's user id. */
+  twitter: { username: string; avatar: string | null; subject: string } | null;
   /** The user's Privy embedded wallet on Robinhood Chain (created on sign-up). */
   wallet: `0x${string}` | null;
   /** An external wallet the user signed in with, if any. */
@@ -58,6 +59,10 @@ export interface AuthActions {
   /** Sign (never send) from the embedded wallet, UI off. Resolves with the serialized signed tx. */
   signTransaction(tx: SignTxRequest): Promise<`0x${string}`>;
   getAccessToken(): Promise<string | null>;
+  /** Opens X's OAuth page (a full redirect); Privy links the account when the user comes back. */
+  linkX(): void;
+  /** Unlinks the X account in Privy. Fails if X is the only way the user signs in. */
+  unlinkX(): Promise<void>;
 }
 
 const APP_ID = process.env.NEXT_PUBLIC_PRIVY_APP_ID ?? '';
@@ -116,6 +121,8 @@ export const auth = {
     if (state.enabled && !actions) loaders.forEach((l) => l());
   },
   getAccessToken: () => (actions ? actions.getAccessToken() : Promise.resolve(null)),
+  linkX: () => actions?.linkX(),
+  unlinkX: () => (actions ? actions.unlinkX() : Promise.reject(notReady())),
 };
 
 export function useAuth(): AuthState {

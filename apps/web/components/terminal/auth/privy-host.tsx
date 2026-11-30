@@ -10,7 +10,8 @@ import { rpcProxyUrl } from '@/lib/rpc';
  * Privy, loaded lazily by AuthRoot. It wraps only a bridge component (never the page), so loading
  * it doesn't remount anything: the bridge copies Privy's state into lib/auth and exposes its actions.
  *
- * Sign-in: email or an external EVM wallet (no X sign-in for now). Every user gets an embedded wallet on Robinhood Chain
+ * Sign-in: email, an external EVM wallet, or X (Privy runs the X OAuth with Rushr's own X app credentials,
+ * set in the Privy dashboard; nothing X-related is stored in this repo). Every user gets an embedded wallet on Robinhood Chain
  * at sign-up; Privy's own wallet prompts are off because quick trades must not ask for
  * confirmation, and the trade UI shows status itself.
  */
@@ -19,7 +20,7 @@ export default function PrivyHost() {
     <PrivyProvider
       appId={privyAppId()}
       config={{
-        loginMethods: ['email', 'wallet'],
+        loginMethods: ['email', 'wallet', 'twitter'],
         appearance: {
           theme: 'dark',
           accentColor: '#36d42a',
@@ -41,7 +42,7 @@ export default function PrivyHost() {
 }
 
 function Bridge() {
-  const { ready, authenticated, user, login, logout, getAccessToken } = usePrivy();
+  const { ready, authenticated, user, login, logout, getAccessToken, linkTwitter, unlinkTwitter } = usePrivy();
   const { wallets } = useWallets();
   const { exportWallet } = useExportWallet();
   const { sendTransaction } = useSendTransaction();
@@ -64,7 +65,9 @@ function Bridge() {
       ? {
           id: user.id,
           email: user.email?.address ?? null,
-          twitter: user.twitter?.username ? { username: user.twitter.username, avatar: user.twitter.profilePictureUrl ?? null } : null,
+          twitter: user.twitter?.username
+            ? { username: user.twitter.username, avatar: user.twitter.profilePictureUrl ?? null, subject: user.twitter.subject }
+            : null,
           wallet: ((embedded?.address ?? (user.wallet?.walletClientType === 'privy' ? user.wallet.address : null)) as `0x${string}` | null) ?? null,
           externalWallet: (wallets.find((w) => w.walletClientType !== 'privy')?.address as `0x${string}` | undefined) ?? null,
         }
@@ -106,9 +109,14 @@ function Bridge() {
         return signature;
       },
       getAccessToken,
+      linkX: linkTwitter,
+      async unlinkX() {
+        const subject = user?.twitter?.subject;
+        if (subject) await unlinkTwitter(subject);
+      },
     });
     return () => setAuthActions(null);
-  }, [login, logout, exportWallet, sendTransaction, signTransaction, getAccessToken, embedded]);
+  }, [login, logout, exportWallet, sendTransaction, signTransaction, getAccessToken, embedded, linkTwitter, unlinkTwitter, user?.twitter?.subject]);
 
   return null;
 }

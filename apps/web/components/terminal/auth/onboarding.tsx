@@ -6,7 +6,7 @@ import { CheckCircle, Warning, XLogo } from '@phosphor-icons/react';
 import { auth, useAuth, type AuthUser } from '@/lib/auth';
 import { captureInviteFromUrl, clearInvite, INVITE_RE, storedInvite } from '@/lib/invite';
 import { captureReferralFromUrl, checkReferral, clearReferral, normalizeRef, storedReferral } from '@/lib/referral';
-import { checkInvite, createMe, errorText, getMe, inviteStatusText, setMe, useMe, type InviteStatus } from '@/lib/members';
+import { checkInvite, createMe, errorText, getMe, inviteStatusText, setMe, syncX, useMe, type InviteStatus } from '@/lib/members';
 import { UserAvatar } from './account-menu';
 import { REGISTERED_EVENT } from './fund-prompt';
 
@@ -15,9 +15,9 @@ const X_URL = 'https://x.com/rushrtrade';
 /** Shown when every seat of the shared beta code is taken (API: status 'full', error invite_full). */
 const FULL_TEXT = 'All beta seats are taken. Follow @rushrtrade for the next drop.';
 
-/** A starting handle from the email's local part (sign-in is email or wallet). */
+/** A starting handle: the X username if they signed in with X, else the email's local part. */
 function suggestHandle(u: AuthUser | null): string {
-  const raw = u?.email?.split('@')[0] ?? '';
+  const raw = u?.twitter?.username ?? u?.email?.split('@')[0] ?? '';
   const s = raw.toLowerCase().replace(/[^a-z0-9_]/g, '').slice(0, 20);
   return s.length >= 3 ? s : '';
 }
@@ -69,6 +69,18 @@ export function MemberGate() {
     checked.current = user.id;
     void getMe().then(setMe);
   }, [ready, authenticated, user]);
+
+  // After linking or unlinking X (Privy redirects back to the page), copy the change onto the member once.
+  const xSynced = useRef<string | null>(null);
+  const privyX = user?.twitter?.username ?? null;
+  const memberX = me?.status === 'registered' ? (me.member.x?.username ?? null) : undefined;
+  useEffect(() => {
+    if (!user || memberX === undefined || privyX === memberX) return;
+    const key = `${user.id}:${privyX ?? ''}`;
+    if (xSynced.current === key) return;
+    xSynced.current = key;
+    void syncX();
+  }, [user, privyX, memberX]);
 
   if (!authenticated || !user || me?.status !== 'unregistered') return null;
   return <Onboarding user={user} invitesRequired={me.invitesRequired} />;
