@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Sql } from 'postgres';
 import { freshDb, pgAvailable } from '../../../packages/agents/test/pg';
-import { queryFor, searchToken, tokenXCalls, xUsage } from '../src/xcalls';
+import { queryFor, refilter, scamReason, searchToken, setHidden, tokenXCalls, xUsage } from '../src/xcalls';
 
 const T = '0x1111111111111111111111111111111111111111';
 const env = { X_BEARER_TOKEN: 'test-bearer', X_DAILY_CAP_USD: '5' };
@@ -24,6 +24,24 @@ const user = (id: string, username: string) => ({ id, username, name: username.t
 describe('queryFor', () => {
   it('matches the address as a word or in a link, without reposts', () => {
     expect(queryFor(T)).toBe(`(${T} OR url:${T}) -is:retweet`);
+  });
+});
+
+describe('scamReason', () => {
+  it('flags fake allocation, claim, airdrop and wallet posts', () => {
+    expect(scamReason('📢 The $RUSHR allocation and rewards page is now live on Robinhood.')).toBe('allocation');
+    expect(scamReason('Claim your $XYZ now 👇')).toBe('claim');
+    expect(scamReason('Airdrop is live, check eligibility')).toBe('airdrop');
+    expect(scamReason('Check your eligibility here')).toBe('eligibility');
+    expect(scamReason('Rewards portal open')).toBe('rewards page');
+    expect(scamReason('Connect your wallet to get it')).toBe('connect wallet');
+    expect(scamReason('GIVEAWAY: 1000 $TKN')).toBe('giveaway');
+  });
+
+  it('lets ordinary calls through', () => {
+    expect(scamReason('aped $TKN at 40k, dev never sold, holding')).toBeNull();
+    expect(scamReason('One of the gems. Pretty sure this will run hard')).toBeNull();
+    expect(scamReason('chart looks clean, reclaimed the high')).toBeNull(); // "reclaimed" is not "claim"
   });
 });
 
@@ -83,6 +101,34 @@ describe.runIf(await pgAvailable())('x calls', () => {
     const calls = await tokenXCalls(sql, T);
     expect(calls.map((c) => c.id)).toEqual(['901', '900']);
     expect(calls[1]!.metrics.likes).toBe(50);
+  });
+
+  it('hides scam posts on arrival, and admins can hide or unhide any post', async () => {
+    await sql`update x_search_state set searched_at = now() - interval '1 hour' where token = ${T}`;
+    const x = fakeX([
+      {
+        data: [{ ...post('902', '2026-11-30T10:07:00.000Z', 'u3'), text: `The $TST allocation page is now live. CA: ${T}` }],
+        includes: { users: [user('u3', 'scammer')] },
+        meta: { newest_id: '902', result_count: 1 },
+      },
+    ]);
+    expect(await searchToken(sql, env, T, 10, x.fetcher)).toBe(1); // stored...
+    expect((await tokenXCalls(sql, T)).map((c) => c.id)).toEqual(['901', '900']); // ...but never served
+    const [row] = await sql`select hidden_reason from x_posts where id = '902'`;
+    expect(row!.hidden_reason).toBe('filter: allocation');
+
+    expect(await setHidden(sql, '901', true)).toBe(1);
+    expect((await tokenXCalls(sql, T)).map((c) => c.id)).toEqual(['900']);
+    expect(await setHidden(sql, '901', false)).toBe(1);
+    expect(await setHidden(sql, '901', false)).toBe(0); // already shown
+    expect((await tokenXCalls(sql, T)).map((c) => c.id)).toEqual(['901', '900']);
+  });
+
+  it('refilter hides stored posts that match the rules', async () => {
+    await sql`update x_posts set text = 'claim your bag now' where id = '900'`;
+    const r = await refilter(sql);
+    expect(r.hidden).toEqual([{ id: '900', token: T, reason: 'claim' }]);
+    expect((await tokenXCalls(sql, T)).map((c) => c.id)).toEqual(['901']);
   });
 
   it('stops at the daily cap', async () => {

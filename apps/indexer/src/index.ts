@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import { refreshRaetoRecords } from './agents/raeto';
 import { pollFomo, refreshTokenTheses } from './fomo';
-import { sweepTrending, xOn, xUsage } from './xcalls';
+import { refilter, setHidden, sweepTrending, xOn, xUsage } from './xcalls';
 import { readTrending, refreshTrending } from './trending';
 import { applyQHooks, applyQHooksMarkets, fetchQHooksLaunches, fetchQHooksMarkets } from './qhooks-sync';
 import { LAUNCHPADS } from '@rushr/core';
@@ -110,6 +110,29 @@ app.get('/admin/x/usage', async (c) => {
   const sql = postgres(dbUrl(c.env), { max: 1, fetch_types: false, prepare: false });
   try {
     return c.json(await xUsage(sql, c.env));
+  } finally {
+    c.executionCtx.waitUntil(sql.end({ timeout: 5 }));
+  }
+});
+
+/** Hide or unhide one X post (by its X id) everywhere it shows. */
+app.post('/admin/x/posts/:id/:action{hide|unhide}', async (c) => {
+  const id = c.req.param('id');
+  if (!/^\d{1,25}$/.test(id)) return c.json({ error: 'bad post id' }, 422);
+  const sql = postgres(dbUrl(c.env), { max: 1, fetch_types: false, prepare: false });
+  try {
+    const changed = await setHidden(sql, id, c.req.param('action') === 'hide');
+    return c.json({ id, action: c.req.param('action'), changed });
+  } finally {
+    c.executionCtx.waitUntil(sql.end({ timeout: 5 }));
+  }
+});
+
+/** Re-run the scam filter over stored X posts that are still shown. */
+app.post('/admin/x/refilter', async (c) => {
+  const sql = postgres(dbUrl(c.env), { max: 1, fetch_types: false, prepare: false });
+  try {
+    return c.json(await refilter(sql));
   } finally {
     c.executionCtx.waitUntil(sql.end({ timeout: 5 }));
   }

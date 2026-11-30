@@ -51,6 +51,29 @@ interface SearchBody {
   errors?: unknown;
 }
 
+/**
+ * Scam bait we never show: fake "allocation" / "claim" / airdrop pages, eligibility checks and "connect your wallet"
+ * posts, which usually point to a wallet drainer. Matching is deliberately broad: a real call rarely needs these
+ * words, and a wrongly hidden post can be unhidden by an admin (POST /admin/x/posts/:id/unhide).
+ * Returns the matched rule, or null when the post looks fine.
+ */
+const SCAM_RULES: [string, RegExp][] = [
+  ['allocation', /\ballocations?\b/i],
+  ['claim', /\bclaim(?:s|ed|ing|able)?\b/i],
+  ['airdrop', /\bair\s?drops?\b/i],
+  ['eligibility', /\beligib(?:le|ility)\b/i],
+  ['rewards page', /\brewards?\s+(?:page|portal|dashboard)\b/i],
+  ['connect wallet', /\bconnect\s+(?:your\s+)?wallets?\b/i],
+  ['giveaway', /\bgive\s?aways?\b/i],
+  ['free mint', /\bfree\s+mint\b/i],
+  ['wallet check', /\b(?:check|verify)\s+(?:your\s+)?wallets?\b/i],
+];
+
+export function scamReason(text: string): string | null {
+  for (const [name, re] of SCAM_RULES) if (re.test(text)) return name;
+  return null;
+}
+
 /** The search query for a token: its address as a word or inside a link (dexscreener, explorer...), no reposts. */
 export function queryFor(token: string): string {
   return `(${token} OR url:${token}) -is:retweet`;
@@ -117,6 +140,7 @@ export async function searchToken(sql: Sql, env: XEnv, token: string, everyMin: 
   for (const p of posts) {
     const u = users.get(p.author_id);
     if (!u) continue;
+    const scam = scamReason(p.text);
     // Price at the post: the 1-minute close at or before it; market cap scaled from today's ratio.
     const rows = await sql`
       with px as (
@@ -125,12 +149,13 @@ export async function searchToken(sql: Sql, env: XEnv, token: string, everyMin: 
         order by k.bucket desc limit 1
       )
       insert into x_posts (id, token, author_id, author_username, author_name, author_avatar_url, author_followers, author_verified,
-        text, created_at, likes, reposts, replies, price_at_post_usd, mcap_at_post_usd)
+        text, created_at, likes, reposts, replies, price_at_post_usd, mcap_at_post_usd, hidden_at, hidden_reason)
       select ${p.id}, ${token}, ${u.id}, ${u.username}, ${u.name ?? null}, ${u.profile_image_url ?? null},
         ${u.public_metrics?.followers_count ?? null}, ${u.verified ?? false}, ${p.text}, ${p.created_at},
         ${p.public_metrics?.like_count ?? 0}, ${p.public_metrics?.retweet_count ?? 0}, ${p.public_metrics?.reply_count ?? 0},
         (select close from px),
-        (select px.close * t.market_cap_usd / nullif(t.price_usd, 0) from px, tokens t where t.address = ${token})
+        (select px.close * t.market_cap_usd / nullif(t.price_usd, 0) from px, tokens t where t.address = ${token}),
+        ${scam ? new Date() : null}, ${scam ? `filter: ${scam}` : null}
       on conflict (id, token) do update set likes = excluded.likes, reposts = excluded.reposts, replies = excluded.replies,
         author_followers = excluded.author_followers, fetched_at = now()
       returning (xmax = 0) as inserted`;
@@ -185,7 +210,7 @@ export async function tokenXCalls(sql: Sql, token: string, limit = 50): Promise<
       t.price_usd::float8 as price_now,
       (select max(k.high) from candles k where k.token = x.token and k.interval = '1m' and k.bucket >= date_trunc('minute', x.created_at))::float8 as peak
     from x_posts x left join tokens t on t.address = x.token
-    where x.token = ${token}
+    where x.token = ${token} and x.hidden_at is null
     order by x.created_at desc
     limit ${limit}`;
   return rows.map((r) => ({
@@ -198,6 +223,27 @@ export async function tokenXCalls(sql: Sql, token: string, limit = 50): Promise<
     atPost: { priceUsd: r.price_at_post, marketCapUsd: r.mcap_at_post },
     result: { priceUsd: r.price_now, sincePostPct: pct(r.price_now, r.price_at_post), peakSincePostPct: pct(r.peak, r.price_at_post) },
   }));
+}
+
+/** Admin: hide (or unhide) a post on every token it was stored for. Returns how many rows changed. */
+export async function setHidden(sql: Sql, id: string, hidden: boolean, reason = 'admin'): Promise<number> {
+  const rows = hidden
+    ? await sql`update x_posts set hidden_at = now(), hidden_reason = ${reason} where id = ${id} and hidden_at is null returning 1`
+    : await sql`update x_posts set hidden_at = null, hidden_reason = null where id = ${id} and hidden_at is not null returning 1`;
+  return rows.length;
+}
+
+/** Admin: run the scam filter over stored posts that are still shown (after the rules change). */
+export async function refilter(sql: Sql): Promise<{ checked: number; hidden: { id: string; token: string; reason: string }[] }> {
+  const rows = await sql<{ id: string; token: string; text: string }[]>`select id, token, text from x_posts where hidden_at is null`;
+  const hidden: { id: string; token: string; reason: string }[] = [];
+  for (const r of rows) {
+    const reason = scamReason(r.text);
+    if (!reason) continue;
+    await sql`update x_posts set hidden_at = now(), hidden_reason = ${`filter: ${reason}`} where id = ${r.id} and token = ${r.token}`;
+    hidden.push({ id: r.id, token: r.token, reason });
+  }
+  return { checked: rows.length, hidden };
 }
 
 /** Today's X usage, for /admin. */
