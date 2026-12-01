@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { refreshRaetoRecords } from './agents/raeto';
 import { pollFomo, refreshTokenTheses } from './fomo';
 import { refilter, setHidden, sweepTrending, xOn, xUsage } from './xcalls';
+import { complianceTick, lastCompliance } from './xcompliance';
 import { readTrending, refreshTrending } from './trending';
 import { applyQHooks, applyQHooksMarkets, fetchQHooksLaunches, fetchQHooksMarkets } from './qhooks-sync';
 import { LAUNCHPADS } from '@rushr/core';
@@ -109,7 +110,7 @@ app.use('/admin/*', async (c, next) => {
 app.get('/admin/x/usage', async (c) => {
   const sql = postgres(dbUrl(c.env), { max: 1, fetch_types: false, prepare: false });
   try {
-    return c.json(await xUsage(sql, c.env));
+    return c.json({ ...(await xUsage(sql, c.env)), compliance: await lastCompliance(sql) });
   } finally {
     c.executionCtx.waitUntil(sql.end({ timeout: 5 }));
   }
@@ -133,6 +134,16 @@ app.post('/admin/x/refilter', async (c) => {
   const sql = postgres(dbUrl(c.env), { max: 1, fetch_types: false, prepare: false });
   try {
     return c.json(await refilter(sql));
+  } finally {
+    c.executionCtx.waitUntil(sql.end({ timeout: 5 }));
+  }
+});
+
+/** Run one X compliance step now (xcompliance.ts); ?force=1 starts a new job even if the last is under a day old. */
+app.post('/admin/x/compliance', async (c) => {
+  const sql = postgres(dbUrl(c.env), { max: 1, fetch_types: false, prepare: false });
+  try {
+    return c.json(await complianceTick(sql, c.env, { force: c.req.query('force') === '1' }));
   } finally {
     c.executionCtx.waitUntil(sql.end({ timeout: 5 }));
   }
@@ -675,6 +686,20 @@ export default {
         if (r.searched) console.log(`x calls: ${r.searched} tokens searched, ${r.added} new posts`);
       } catch (err) {
         console.error('x sweep failed', err);
+      } finally {
+        await sql.end({ timeout: 5 });
+      }
+    }
+    // X compliance (xcompliance.ts), hourly: finish the open job, or start the day's job (deleted, protected or
+    // edited posts are removed or refreshed).
+    if (xOn(env) && minute === 37) {
+      const sql = postgres(dbUrl(env), { max: 1, fetch_types: false, prepare: false });
+      try {
+        const r = await complianceTick(sql, env);
+        if (r.step === 'failed') console.error('x compliance', r);
+        else if (r.step !== 'idle') console.log('x compliance', r);
+      } catch (err) {
+        console.error('x compliance failed', err);
       } finally {
         await sql.end({ timeout: 5 });
       }

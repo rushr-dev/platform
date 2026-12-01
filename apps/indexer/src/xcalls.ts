@@ -85,7 +85,7 @@ async function spentToday(sql: Sql): Promise<number> {
   return r?.mills ?? 0;
 }
 
-async function addSpend(sql: Sql, posts: number, users: number) {
+export async function addSpend(sql: Sql, posts: number, users: number) {
   const mills = posts * MILLS_PER_POST + users * MILLS_PER_USER;
   await sql`
     insert into x_spend (day, posts, users, searches, mills) values ((now() at time zone 'utc')::date, ${posts}, ${users}, 1, ${mills})
