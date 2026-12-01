@@ -20,7 +20,10 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
-import { createPublicClient, formatUnits, http, parseEventLogs, parseAbi, type Hex } from 'viem';
+import { createPublicClient, formatUnits, http, type Hex } from 'viem';
+
+/** keccak256("ExecutionSuccess(bytes32,uint256)"), emitted by the Safe when an executed transaction succeeds. */
+const EXECUTION_SUCCESS = '0x442e715f626346e8c54381002da614f62bee8d27386535b2521ec8540898556e';
 import { robinhoodChain } from '../src/chain';
 import { DEFAULT_TRADE_CONFIG } from '../src/config';
 import { NATIVE_FEE_TOKEN, payable, txBuilderFile, type Owed } from '../src/cashback';
@@ -88,8 +91,16 @@ try {
     const r = await client.getTransactionReceipt({ hash: hash as Hex });
     if (r.status !== 'success' || r.to?.toLowerCase() !== SAFE.toLowerCase()) throw new Error(`${hash} is not a successful transaction to the treasury Safe`);
     // The Safe emits ExecutionSuccess for an executed transaction (ExecutionFailure when the inner calls revert).
-    const ok = parseEventLogs({ abi: parseAbi(['event ExecutionSuccess(bytes32 txHash, uint256 payment)']), logs: r.logs }).some((l) => l.address.toLowerCase() === SAFE.toLowerCase());
+    // Matched on topic0 only: newer Safes index txHash and older ones don't, so decoding with one ABI misses the other.
+    const ok = r.logs.some((l) => l.address.toLowerCase() === SAFE.toLowerCase() && l.topics[0] === EXECUTION_SUCCESS);
     if (!ok) throw new Error(`${hash}: the Safe didn't report ExecutionSuccess`);
+    // Every pending payout must be in the executed batch: MultiSend packs each call as operation, to (20 bytes),
+    // value (32 bytes), so "wallet + amount" appears verbatim in the transaction input.
+    const input = (await client.getTransaction({ hash: hash as Hex })).input.toLowerCase();
+    const pending = await sql<{ wallet: string; fee_token: string; amount: string }[]>`
+      select wallet, fee_token, amount::text from cashback_payouts where batch = ${batch} and status = 'pending'`;
+    const missing = pending.filter((p) => p.fee_token === NATIVE_FEE_TOKEN && !input.includes(p.wallet.slice(2).toLowerCase() + BigInt(p.amount).toString(16).padStart(64, '0')));
+    if (missing.length) throw new Error(`${hash} doesn't pay ${missing.length} of the batch's payouts, e.g. ${missing[0]!.wallet}`);
     const n = await sql<unknown[]>`update cashback_payouts set status = 'paid', tx_hash = ${hash.toLowerCase()}, paid_at = now()
       where batch = ${batch} and status = 'pending' returning id`;
     console.log(`Marked ${n.length} payout(s) in ${batch} paid (${hash}).`);
