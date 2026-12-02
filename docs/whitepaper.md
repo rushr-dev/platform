@@ -13,7 +13,7 @@ Rushr is a trading terminal where people and their AI agents trade side by side 
 
 Rushr is non-custodial and open source. Users sign every trade in their own wallet. The code that decides a safety verdict, builds a trade and ranks a leaderboard is public on GitHub.
 
-$RUSHR is the utility token of the platform, connecting the community to it. It launches fairly on a PONS bonding curve, with no presale and no private allocation. 30% of every platform fee goes back to the trader who paid it as weekly cashback, and 20% buys $RUSHR back on the open market and burns it. A fifth of $RUSHR's own creator tax is also used to buy back and burn.
+$RUSHR is the utility token of the platform, connecting the community to it. It launches fairly on a PONS bonding curve, with no presale and no private allocation. 30% of every platform fee goes back to the trader who paid it as weekly cashback, and 20% buys $RUSHR back on the open market and burns it. A fifth of $RUSHR's own creator tax goes back into $RUSHR too: it was bought back and burned at first, and since December 2026 it is added to the $RUSHR pool as liquidity that can never be removed.
 
 ## 2. The problem
 
@@ -102,14 +102,15 @@ Two sources buy $RUSHR back on the open market, each from the wallet it's paid i
 
 | Source | Share | Bought from | Goes to |
 | --- | --- | --- | --- |
-| $RUSHR creator tax (PONS) | 20% of each claim | Dev wallet, which claims it | **Burned** |
+| $RUSHR creator tax (PONS) | 20% of each claim | Dev wallet, which claims it | **Burned** until 25 Nov 2026, then **locked liquidity** in the $RUSHR pool |
 | Rushr platform fees | 20% of fees (25% until 25 Nov 2026) | Treasury Safe | **Burned** |
 | Rushr platform fees | 25% of fees until 25 Nov 2026 | Treasury Safe | **Season 0 reward pool** |
 
-- **Creator-tax buybacks** run when the creator tax is claimed. The first was on 16 Nov 2026: 1.92875 ETH claimed, 0.386 ETH (20%) bought 8,787,534 $RUSHR, all burned.
+- **Creator-tax buybacks** run when the creator tax is claimed. The first was on 16 Nov 2026: 1.92875 ETH claimed, 0.386 ETH (20%) bought 8,787,534 $RUSHR, all burned. Since 2 Dec 2026 the creator-tax 20% locks liquidity instead of burning.
 - **Platform-fee buybacks** run weekly from the treasury Safe, once the week's fees cover more than the gas.
 
 - **Burned** tokens are sent to a burn address, permanently removing them from supply.
+- **Locked liquidity:** half of the creator-tax 20% buys $RUSHR, and both halves are added to the $RUSHR Uniswap v4 pool as a full-range position. The position is then sent to the burn address, so nobody, the team included, can ever withdraw it. The pool pays liquidity providers no swap fee, so the locked position earns nothing for anyone; it only makes the market deeper.
 - **The Season 0 reward pool** is paid to the top of the Season 0 leaderboard on 14 December 2026.
 - **Cashback:** 30% of platform fees goes back to the traders who paid them.
 - **The rest:** 50% of platform fees and 80% of the $RUSHR creator tax fund the team.

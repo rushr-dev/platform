@@ -94,6 +94,29 @@ const BURNS: { date: string; title: string; amount: string; note: string; txs: [
   },
 ];
 
+/**
+ * Creator-tax liquidity locks, newest first (since 2 Dec 2026 the creator-tax 20% goes here instead of a burn): half buys
+ * $RUSHR, both halves go into the $RUSHR v4 pool as a full-range position, and the position NFT is sent to 0x…dEaD.
+ * Amounts are from the transactions: ETH is the dev wallet's balance drop in the add-liquidity transaction, less gas.
+ */
+const V4_POSITIONS = '0x58daec3116aae6d93017baaea7749052e8a04fa7';
+const LOCKS: { date: string; title: string; position: string; eth: string; rushr: string; note: string; txs: [string, string][] }[] = [
+  {
+    date: '2 Dec 2026',
+    title: 'Creator-tax liquidity lock #1',
+    position: '4409509',
+    eth: '0.109027',
+    rushr: '5,383,700',
+    note: 'The fourth creator-tax claim paid 1.107323 ETH. About 20% of it went back into $RUSHR: 0.11 ETH bought 5,383,700 $RUSHR, and both were added to the $RUSHR pool across the full price range. The position was then sent to 0x…dEaD, so nobody can ever remove it.',
+    txs: [
+      ['Claim', '0xe233a42711fe88d0d835292682218b1c5e39aab5f222e14338f79d9753c7aa0d'],
+      ['Buy', '0xe45cb1aa3e75233966a6d5fa20d7dc4db602623858479dbb80b57c2e8ddeedfc'],
+      ['Add liquidity', '0x98e4d7dd777b97676eff60731fb2759720ae25a002c591dee52a769333f6dfd5'],
+      ['Lock', '0x62f162b0b5fedaaf08e01492f6a43ba9d252cafecdea6522cbc20780878f2226'],
+    ],
+  },
+];
+
 const amount = (n: number | null, digits: number, min = digits) =>
   n == null ? '—' : n.toLocaleString('en-US', { minimumFractionDigits: n === 0 ? 0 : min, maximumFractionDigits: digits });
 /** Fee amounts are small during the beta, so ETH under 1 keeps 6 decimals. */
@@ -268,7 +291,8 @@ export default async function TransparencyPage() {
                 Since 25 November 2026. Fees paid before then were split 25% burn, 25% Season 0 rewards, 50% team.
               </p>
               <p className="mt-2 text-sm text-muted">
-                20% of the $RUSHR creator tax is also bought back and burned. Details in the whitepaper:{' '}
+                20% of the $RUSHR creator tax also goes back into $RUSHR: bought back and burned until 25 November 2026, and since 2
+                December added to the $RUSHR pool as liquidity nobody can remove. Details in the whitepaper:{' '}
                 <Link href="/whitepaper#fees" className="text-ink underline underline-offset-2">Fees</Link> and{' '}
                 <Link href="/whitepaper#buyback-burn-and-season-prizes" className="text-ink underline underline-offset-2">
                   Buyback, burn and season prizes
@@ -285,8 +309,11 @@ export default async function TransparencyPage() {
                   it&apos;s claimed.
                 </p>
                 <p className="mt-3">
-                  <span className="font-semibold text-brand-deep">20%</span> of everything claimed is bought back and burned, from the dev
-                  wallet that claims it, and listed below with its transactions.
+                  <span className="font-semibold text-brand-deep">20%</span> of everything claimed goes back into $RUSHR, from the dev
+                  wallet that claims it, and is listed below with its transactions. The first three claims bought $RUSHR and burned it. Since 2
+                  December it locks liquidity instead: half buys $RUSHR, both halves go into the $RUSHR pool across the full price range, and
+                  the position is sent to 0x…dEaD, so it can never be withdrawn. The pool pays liquidity providers no swap fee, so the locked
+                  position earns nothing for anyone; it only makes the market deeper.
                 </p>
                 <p className="mt-3">
                   First claim, 16 Nov 2026: <span className="font-mono font-semibold text-ink">1.92875 ETH</span>. 0.386 ETH of it bought{' '}
@@ -300,7 +327,45 @@ export default async function TransparencyPage() {
                   Third claim, 25 Nov 2026: <span className="font-mono font-semibold text-ink">0.858675 ETH</span>. 0.1717 ETH of it bought{' '}
                   <span className="font-mono font-semibold text-brand-deep">3,509,666 $RUSHR</span>, all burned.
                 </p>
+                <p className="mt-3">
+                  Fourth claim, 2 Dec 2026: <span className="font-mono font-semibold text-ink">1.107323 ETH</span>. 0.11 ETH of it bought{' '}
+                  <span className="font-mono font-semibold text-brand-deep">5,383,700 $RUSHR</span>, locked in the pool with{' '}
+                  <span className="font-mono font-semibold text-brand-deep">0.109027 ETH</span>.
+                </p>
               </div>
+            </Section>
+
+            <Section id="liquidity" title="Locked liquidity">
+              <ol className="divide-y divide-line rounded-xl border border-line bg-surface">
+                {LOCKS.map((l) => (
+                  <li key={l.title} className="flex flex-col gap-3 px-5 py-4 md:flex-row md:items-start md:justify-between md:gap-8">
+                    <div className="min-w-0">
+                      <div className="text-sm text-muted">
+                        {l.title} · {l.date}
+                      </div>
+                      <div className="mt-1 font-mono text-xl font-semibold tabular-nums text-brand-deep">
+                        {l.eth} ETH + {l.rushr} $RUSHR locked
+                      </div>
+                      <p className="mt-1 max-w-xl text-sm text-muted">{l.note}</p>
+                      <a
+                        href={`https://robin.etherscan.io/nft/${V4_POSITIONS}/${l.position}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="mt-2 inline-block font-mono text-xs underline underline-offset-2"
+                      >
+                        Uniswap v4 position #{l.position}, owned by 0x…dEaD
+                      </a>
+                    </div>
+                    <div className="flex shrink-0 flex-wrap gap-x-3 gap-y-1 md:flex-col md:items-end">
+                      {l.txs.map(([label, h]) => (
+                        <a key={h} href={TX(h)} target="_blank" rel="noreferrer" className="font-mono text-xs underline underline-offset-2">
+                          {label} {short(h)}
+                        </a>
+                      ))}
+                    </div>
+                  </li>
+                ))}
+              </ol>
             </Section>
 
             <Section id="buybacks" title="Buybacks & burns">
