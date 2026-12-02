@@ -125,7 +125,7 @@ interface Filters {
   keyword: string;
 }
 /** Launchpads offered as filter checkboxes, in this order. */
-const FILTER_LAUNCHPADS = ['uniswap-v4', 'pons', 'qhooks'] as const;
+const FILTER_LAUNCHPADS = ['uniswap-v4', 'pons', 'pons-v3', 'qhooks'] as const;
 const NO_FILTERS: Filters = {
   minMcap: 0, maxMcap: 0, minVolume: 0, minHolders: 0, maxAgeMin: 0, maxTop10: 0, maxDev: 0,
   hideHighRisk: false, hideCopycat: false, hasSocial: false, launchpads: [], keyword: '',

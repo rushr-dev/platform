@@ -140,7 +140,7 @@ export const TOPICS = {
   transferWithScaledUI: '0x37e7f0db430edc9dd31bc66f25f8449353aa0818f503b906747dd8f286cd3802',
 } as const satisfies Record<string, Hex>;
 
-export type LaunchpadId = 'doppler' | 'liftfun' | 'pons' | 'vorta' | 'qhooks' | 'uniswap-v4' | 'uniswap-v3' | 'uniswap-v2';
+export type LaunchpadId = 'doppler' | 'liftfun' | 'pons' | 'pons-v3' | 'vorta' | 'qhooks' | 'uniswap-v4' | 'uniswap-v3' | 'uniswap-v2';
 
 export interface Launchpad {
   id: LaunchpadId;
@@ -177,6 +177,19 @@ export const LAUNCHPADS: Launchpad[] = [
     trades: 'pons-curve',
     notes:
       'Each token gets its own curve contract (ponsLaunch topic[2]); trades are ponsBuy/ponsSell from that curve. At ~4.2 ETH the curve emits ponsGraduate and liquidity moves to a v4 pool with the PONS v2 hook (migrator 0x7ed598bc…).',
+  },
+  {
+    id: 'pons-v3',
+    name: 'PONS v3',
+    // PONS v3 (2 Dec 2026): no bonding curve. The launcher creates the token, initializes a v4 pool on this hook
+    // (0% LP fee, tick spacing 200, quoted in ETH, USDG or a stock token) and locks the liquidity, all in one tx.
+    // Same owner as the PONS v2 contracts (0x263ed295…). Tokens trade on that v4 pool from their first block.
+    launcher: '0x134216de473810945cd63d6c874e7a5c42e64ced',
+    hooks: ['0xb496109611aafb4f4b3792fff19f7bc80e5d65cc'],
+    launchesPer12h: 90,
+    trades: 'v4-swap',
+    notes:
+      'Direct-to-Uniswap launches: never on a curve, never "migrated". The hook takes the creator fee in the quote token. Kept apart from `pons` because code treats an unmigrated `pons` token as curve-traded.',
   },
   {
     id: 'liftfun',

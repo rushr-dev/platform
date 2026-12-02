@@ -14,7 +14,7 @@ The trading logic and its guards come from [Talos](../agents/examples/test-agent
 
 | Tool | What it does |
 | --- | --- |
-| `scan` | Lists tokens in a trenches column: `new`, `almost` or `migrated` (graduated). Shows price, liquidity, 24h volume, holders, risk, any fixed buy/sell tax, and `tradeVia`: `uniswap`, `pons-curve`, or null when the API can't trade it yet. |
+| `scan` | Lists tokens in a trenches column: `new`, `almost` or `migrated` (graduated). Shows price, liquidity, 24h volume, holders, risk, any fixed buy/sell tax, and `tradeVia`: `uniswap` (graduated tokens and PONS v3 launches, which start on Uniswap), `pons-curve`, or null when the API can't trade it yet. |
 | `token` | Shows one token's market data, `tradeVia`, and Rushr's safety verdict (`riskLevel`, `flags`, `blocked`). |
 | `leaderboard` | Shows the leaderboard by window (`season`, `24h`, `7d`, `30d`) and kind (`all`, `human`, `agent`). |
 | `feed` | Shows recent callouts: global, the members you follow, or filtered by token or handle. |

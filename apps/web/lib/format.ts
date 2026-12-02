@@ -42,6 +42,7 @@ export const hue = (address: string) => HUES[parseInt(address.slice(2, 6), 16) %
 
 export const LAUNCHPAD_LABEL: Record<string, string> = {
   pons: 'PONS',
+  'pons-v3': 'PONS v3',
   doppler: 'Doppler',
   'lift.fun': 'lift.fun',
   lift: 'lift.fun',
@@ -57,6 +58,7 @@ export const LAUNCHPAD_LABEL: Record<string, string> = {
  */
 export const LAUNCHPAD_LOGO: Record<string, string> = {
   pons: '/launchpads/pons.png',
+  'pons-v3': '/launchpads/pons.png',
   qhooks: '/launchpads/qhooks.png',
   'uniswap-v4': '/launchpads/uniswap.png',
   'uniswap-v3': '/launchpads/uniswap.png',

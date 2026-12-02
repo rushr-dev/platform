@@ -829,12 +829,12 @@ export class Rushr {
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
 /**
- * Where an agent can trade a token: graduated tokens on Uniswap, PONS tokens still on their bonding
- * curve on the curve (Rushr's fee then follows as a separate transfer). Other launchpads' pre-graduation
- * tokens aren't tradable through the API (null).
+ * Where an agent can trade a token: graduated tokens and PONS v3 launches (straight into a Uniswap v4 pool,
+ * no curve) on Uniswap; PONS tokens still on their bonding curve on the curve (Rushr's fee then follows as a
+ * separate transfer). Other launchpads' pre-graduation tokens aren't tradable through the API (null).
  */
 export function tradeVia(status: string | null | undefined, launchpad: string | null | undefined): 'uniswap' | 'pons-curve' | null {
-  if (status === 'migrated') return 'uniswap';
+  if (status === 'migrated' || launchpad === 'pons-v3') return 'uniswap';
   if (launchpad === 'pons') return 'pons-curve';
   return null;
 }

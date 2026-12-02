@@ -54,7 +54,7 @@ export const schemas = {
     amount: z.string().regex(/^\d+$/).optional().describe('Sell: exact token base units (or use percent).'),
   },
   buy: {
-    token: address.describe('Token to buy with ETH: graduated (Uniswap) or a PONS token still on its bonding curve.'),
+    token: address.describe('Token to buy with ETH: graduated (Uniswap), a PONS v3 launch (Uniswap from the start) or a PONS token still on its bonding curve.'),
     usd: usd.optional(),
     amountEth: ethAmount.optional().describe('ETH to spend instead of usd.'),
   },
@@ -89,7 +89,7 @@ export function registerTools(server: McpServer, r: Rushr) {
   const capsLine = `Caps: $${cfg.maxTradeUsd} per buy, $${cfg.dailyUsd} per 24h, size impact <= ${cfg.maxSizeImpactBps} bps, total impact <= ${cfg.maxTotalImpactBps} bps, ${cfg.gasReserveEth} ETH kept for gas.${cfg.dryRun ? ' DRY RUN: nothing is signed or sent.' : ''}`;
   const read = { readOnlyHint: true, openWorldHint: true } as const;
 
-  server.registerTool('scan', { title: 'Scan the trenches', description: 'List tokens in a Rushr trenches column, with price, liquidity, 24h volume, holders, risk and any fixed buy/sell tax. `tradeVia` says where buy and sell trade it: `uniswap` (graduated), `pons-curve` (a PONS token on its bonding curve) or null (not tradable through Rushr yet).', inputSchema: schemas.scan, annotations: read }, (a) => run(() => r.scan(a)));
+  server.registerTool('scan', { title: 'Scan the trenches', description: 'List tokens in a Rushr trenches column, with price, liquidity, 24h volume, holders, risk and any fixed buy/sell tax. `tradeVia` says where buy and sell trade it: `uniswap` (graduated, or a PONS v3 launch, which starts on Uniswap), `pons-curve` (a PONS token on its bonding curve) or null (not tradable through Rushr yet).', inputSchema: schemas.scan, annotations: read }, (a) => run(() => r.scan(a)));
 
   server.registerTool('token', { title: 'Token detail and safety', description: "One token's market data plus Rushr's safety verdict (riskLevel, flags, blocked). Check this before buying.", inputSchema: schemas.token, annotations: read }, (a) => run(() => r.token(a.address as `0x${string}`)));
 
