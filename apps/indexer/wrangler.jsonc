@@ -69,6 +69,52 @@
     "LEADERBOARD_ENABLED": "1",
     "PRIVY_APP_ID": "cmwdhafq101190hjt99ym9pah",
     "MEDIA_UPLOADS_ENABLED": "1"
-  }
+  },
   // Secrets (set with `wrangler secret put`, locally in .dev.vars): RPC_URL, DATABASE_URL, ADMIN_TOKEN
+  // Elysium (chain 99901), read-only: the same code as its own worker, database and queues (deploy with
+  // `--env elysium`). Bindings, vars, routes and crons don't inherit between envs, so they're all listed again.
+  // Secrets for this env (wrangler secret put … --env elysium): RPC_URL (Alchemy Elysium), DATABASE_URL (its own
+  // Neon database), ADMIN_TOKEN.
+  "env": {
+    "elysium": {
+      "name": "rushr-indexer-elysium",
+      "routes": [{ "pattern": "api-elysium.rushr.trade", "custom_domain": true }],
+      "workers_dev": false,
+      "preview_urls": false,
+      "durable_objects": {
+        "bindings": [
+          { "name": "CHAIN_POLLER", "class_name": "ChainPoller" },
+          { "name": "LIVE_FEED", "class_name": "LiveFeed" },
+          { "name": "BACKFILLER", "class_name": "Backfiller" },
+          { "name": "GATEWAY", "class_name": "Gateway" },
+          { "name": "HYDRATOR", "class_name": "TokenHydrator" },
+          { "name": "RPC_BUDGET", "class_name": "RpcBudget" }
+        ]
+      },
+      "queues": {
+        "producers": [
+          { "binding": "ENRICH_QUEUE", "queue": "rushr-enrich-elysium" },
+          { "binding": "METADATA_QUEUE", "queue": "rushr-metadata-elysium" }
+        ],
+        "consumers": [
+          { "queue": "rushr-enrich-elysium", "max_batch_size": 50, "max_batch_timeout": 2, "max_concurrency": 8 },
+          { "queue": "rushr-metadata-elysium", "max_batch_size": 10, "max_batch_timeout": 1, "max_concurrency": 4, "max_retries": 10 }
+        ]
+      },
+      "triggers": { "crons": ["* * * * *"] },
+      "vars": {
+        "CHAIN_ID": "99901",
+        "BLOCKSCOUT_API": "",
+        // No v3/v2 pair streaming, lift.fun, QHooks, members or agents on Elysium yet (phase 1 is market data only).
+        "LIVE_PAIRS": "0",
+        "LIFTFUN_ENABLED": "0",
+        "QHOOKS_SYNC": "0",
+        "AGENTS_ENABLED": "0",
+        "AGENT_SIGNUP_ENABLED": "0",
+        "AGENT_TRADE_ENABLED": "0",
+        "LEADERBOARD_ENABLED": "0",
+        "MEDIA_UPLOADS_ENABLED": "0"
+      }
+    }
+  }
 }
