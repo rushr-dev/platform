@@ -7,7 +7,8 @@ const APP_ROUTES = /^\/(trenches|token|stocks|feed|swap|settings|me|u|leaderboar
 const SITE_ROUTES = /^\/(terms|privacy|risk|whitepaper|transparency)(\/|$)/;
 const LOCAL = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
 const SITE_HOST = 'rushr.trade';
-const APP_HOST = 'app.rushr.trade';
+/** This build's terminal host: app.rushr.trade, or elysium.rushr.trade for the Elysium build (lib/chain.ts). */
+const APP_HOST = new URL(process.env.NEXT_PUBLIC_APP_URL ?? 'https://app.rushr.trade').host;
 /** Browsers remember to use https for a year (no includeSubDomains/preload until every subdomain is https-only). */
 const HSTS = 'max-age=31536000';
 

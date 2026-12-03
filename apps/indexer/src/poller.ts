@@ -8,7 +8,7 @@ import { columnOf, liftfunOn, tokenStats, type Column } from './data';
 import { updateCurveProgress } from './curves';
 import { GATEWAY_COUNT, gateway, type DeltaEvent } from './gateway';
 import type { FeedEvent } from './feed';
-import { Rpc } from './rpc';
+import { RPC_CALLS, Rpc } from './rpc';
 
 /** ~55s of blocks per getLogs call at 0.11s blocks. */
 const RANGE = 500n;
@@ -363,6 +363,7 @@ export class ChainPoller extends DurableObject<Env> {
         ...this.live,
         pairPools: this.env.LIVE_PAIRS === '1' ? this.pairSub.pools : null,
         socketBytes: this.meterStats(),
+        rpcCalls: { sinceMin: Math.round((Date.now() - RPC_CALLS.since) / 60_000), byMethod: RPC_CALLS.byMethod },
       },
       last: this.last ?? null,
       attempt: (await this.ctx.storage.get('attempt')) ?? null,

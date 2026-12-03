@@ -17,11 +17,21 @@ export interface TokenMetadata {
   supplyBlock: bigint | null;
 }
 
+/**
+ * RPC calls made by this isolate since it started, per method (batch entries counted one by one). Shown in
+ * /health (poller.rpcCalls) to watch what a chain costs: Alchemy bills per method, getLogs most of all.
+ */
+export const RPC_CALLS: { since: number; byMethod: Record<string, number> } = { since: Date.now(), byMethod: {} };
+const count = (method: string, n = 1) => {
+  RPC_CALLS.byMethod[method] = (RPC_CALLS.byMethod[method] ?? 0) + n;
+};
+
 export class Rpc {
   private id = 0;
   constructor(private url: string) {}
 
   async call<T>(method: string, params: unknown[], timeoutMs = 30_000): Promise<T> {
+    count(method);
     const res = await this.post({ jsonrpc: '2.0', id: ++this.id, method, params }, timeoutMs);
     const body = (await res.json()) as RpcResponse<T>;
     if (body.error) throw new Error(`${method}: ${body.error.message}`);
@@ -30,6 +40,7 @@ export class Rpc {
 
   async batch<T>(calls: { method: string; params: unknown[] }[]): Promise<(T | null)[]> {
     if (calls.length === 0) return [];
+    for (const c of calls) count(c.method);
     const start = this.id;
     const res = await this.post(calls.map((c, i) => ({ jsonrpc: '2.0', id: start + i + 1, ...c })));
     this.id += calls.length;

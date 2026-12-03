@@ -5,6 +5,7 @@ import { createPortal } from 'react-dom';
 import { CaretLeft, CaretRight, Check, CheckCircle, Copy, Info, Lightning, Warning, WarningOctagon } from '@phosphor-icons/react';
 import { API_URL, type Candle, type SignalReason, type TokenDetail } from '@/lib/api';
 import { ageLong, compact, dateTimeUtc, dateUtc, dexscreenerUrl, EXPLORER, quoteLabel, LAUNCHPAD_LABEL, nf, pct, pctSigned, price, short, usd, usdSigned } from '@/lib/format';
+import { CHAIN } from '@/lib/chain';
 import { useTopic } from '@/lib/feed/react';
 import { tokenSpec, type ServerStats, type TokenState } from '@/lib/feed/topics';
 import { useNow } from '@/lib/now';
@@ -193,11 +194,12 @@ export function TokenView({
     <div className={`h-full overflow-y-auto lg:overflow-hidden ${!pro && trading ? 'pb-20 lg:pb-0' : ''}`}>
       <div
         className={`grid gap-2 p-2 lg:h-full lg:min-h-0 lg:grid-cols-[minmax(0,1fr)_340px] ${
-          callsOpen ? 'xl:grid-cols-[300px_minmax(0,1fr)_340px]' : 'xl:grid-cols-[40px_minmax(0,1fr)_340px]'
+          CHAIN.readOnly ? '' : callsOpen ? 'xl:grid-cols-[300px_minmax(0,1fr)_340px]' : 'xl:grid-cols-[40px_minmax(0,1fr)_340px]'
         }`}
       >
         {/* Wide screens: calls in their own column, collapsible so the chart can take the room. */}
-        {wide && (
+        {/* No calls on a read-only chain (Elysium for now): members aren't there yet. */}
+        {wide && !CHAIN.readOnly && (
           <section className="flex min-h-0 flex-col overflow-hidden rounded-2xl border border-white/[0.06] bg-surface" aria-label={`Calls on ${t.symbol}`}>
             {callsOpen ? (
               <>
@@ -295,9 +297,9 @@ export function TokenView({
             <>
               {/* On phones the trade card opens from the sticky Buy/Sell bar instead. */}
               {trading ? desktop && <SimpleTrade token={tradeToken} priceUsd={priceNow} position={position} /> : <TradeSoon symbol={t.symbol} />}
-              <PositionCard t={t} position={position} supply={supply} />
+              {!CHAIN.readOnly && <PositionCard t={t} position={position} supply={supply} />}
               {t.address.toLowerCase() === RUSHR_TOKEN && <HolderTiers />}
-              <ThesisBox t={t} position={position} />
+              {!CHAIN.readOnly && <ThesisBox t={t} position={position} />}
               <About
                 t={t}
                 server={live.data.stats}
@@ -472,9 +474,11 @@ function Header({ t, pools, priceNow, serverNow }: { t: TokenDetail; pools: Pool
             <a href={`${EXPLORER}/token/${t.address}`} target="_blank" rel="noreferrer" className="rounded bg-white/[0.05] px-1.5 py-px hover:text-ink">
               Explorer
             </a>
-            <a href={dexscreenerUrl(t.address)} target="_blank" rel="noreferrer" className="rounded bg-white/[0.05] px-1.5 py-px hover:text-ink">
-              DexScreener
-            </a>
+            {dexscreenerUrl(t.address) && (
+              <a href={dexscreenerUrl(t.address)!} target="_blank" rel="noreferrer" className="rounded bg-white/[0.05] px-1.5 py-px hover:text-ink">
+                DexScreener
+              </a>
+            )}
             <SocialLinks t={t} size={14} />
           </div>
           {t.description && (
@@ -687,7 +691,7 @@ function TradeSoon({ symbol }: { symbol: string }) {
           aria-label="Amount"
           className="w-full bg-transparent font-mono text-lg outline-none"
         />
-        <span className="font-mono text-sm text-muted">{side === 'buy' ? 'ETH' : '%'}</span>
+        <span className="font-mono text-sm text-muted">{side === 'buy' ? CHAIN.nativeSymbol : '%'}</span>
       </div>
       <div className="mt-2 grid grid-cols-4 gap-1.5">
         {(side === 'buy' ? ['0.01', '0.05', '0.1', '0.5'] : ['25', '50', '75', '100']).map((v) => (
@@ -707,7 +711,7 @@ function TradeSoon({ symbol }: { symbol: string }) {
         disabled
         className="mt-3 flex w-full items-center justify-center gap-2 rounded-xl bg-white/[0.06] py-3 text-sm font-semibold text-muted"
       >
-        <Lightning size={14} weight="fill" /> Trading opens soon
+        <Lightning size={14} weight="fill" /> {CHAIN.readOnly ? `Trading on ${CHAIN.name} opens soon` : 'Trading opens soon'}
       </button>
       <p className="mt-2 text-center text-[11px] text-muted">
         {side === 'buy' ? 'Buy' : 'Sell'} ${symbol} non-custodially, from this screen.
@@ -960,8 +964,12 @@ function Tabs({
 }) {
   const tabs: [Tab, string][] = [
     ['trades', 'Trades'],
-    ['calls', callsCount ? `Calls ${callsCount}` : 'Calls'],
-    ['fomo', thesesCount ? `FOMO theses ${thesesCount}` : 'FOMO theses'],
+    ...(CHAIN.readOnly
+      ? []
+      : ([
+          ['calls', callsCount ? `Calls ${callsCount}` : 'Calls'],
+          ['fomo', thesesCount ? `FOMO theses ${thesesCount}` : 'FOMO theses'],
+        ] as [Tab, string][])),
     ['holders', `Holders ${nf.format(holdersCount)}`],
     ['traders', 'Top traders'],
     ['early', 'Early buyers'],

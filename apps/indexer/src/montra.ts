@@ -16,5 +16,11 @@ export async function updateMontraProgress(sql: Sql): Promise<number> {
       and t.created_at > now() - interval '3 days'
       and t.bonding_progress is distinct from least(1, greatest(0, (t.market_cap_usd / n.usd - ${MONTRA_START_MCAP_NATIVE}) / ${span}))
     returning 1`;
-  return rows.length;
+  // At the mark the hook has graduated the pool (Graduated fires on the crossing swap). Tokens whose event we
+  // never saw (graduated before Rushr indexed them, or a missed range) are marked here, so they leave Almost bonded.
+  const graduated = await sql`
+    update tokens set status = 'migrated', migrated_at = coalesce(migrated_at, now())
+    where launchpad = 'montra' and status <> 'migrated' and bonding_progress >= 1
+    returning 1`;
+  return rows.length + graduated.length;
 }

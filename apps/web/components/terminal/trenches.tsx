@@ -22,6 +22,7 @@ import {
   X,
 } from '@phosphor-icons/react';
 import { API_URL, type Column, type TokenCard, type TrendCard } from '@/lib/api';
+import { CHAIN } from '@/lib/chain';
 import { age, compact, LAUNCHPAD_LABEL, LAUNCHPAD_LOGO, pct, quoteLabel, short, usd } from '@/lib/format';
 import { useTopic, useTopicDeltas } from '@/lib/feed/react';
 import { trenchesColumnSpec, trenchesSpec, type TrenchesState } from '@/lib/feed/topics';
@@ -47,7 +48,7 @@ const QuickBuyButton = dynamic(() => import('@/components/trade/quick-buy-button
 /* ------------------------------------------------------------------ column rules (mirror the API) */
 
 /** Launchpads whose tokens trade on a bonding curve before graduating (mirrors the API). */
-const CURVE_LAUNCHPADS = new Set(['pons', 'liftfun', 'qhooks']);
+const CURVE_LAUNCHPADS = new Set(['pons', 'liftfun', 'qhooks', 'montra']);
 // Same threshold as the API (apps/indexer/src/data.ts), so a card never jumps columns on a live update.
 const ALMOST_BONDED = 0.2;
 
@@ -91,12 +92,14 @@ const PER_COLUMN = 60;
  * New pairs for snipers. The last tab used is remembered.
  */
 type LeftTab = 'calls' | 'trending' | 'watchlist' | 'new';
-const LEFT_TABS: { id: LeftTab; title: string; icon: typeof Plant }[] = [
+const ALL_LEFT_TABS: { id: LeftTab; title: string; icon: typeof Plant }[] = [
   { id: 'calls', title: 'Calls', icon: Megaphone },
   { id: 'trending', title: 'Trending', icon: Fire },
   { id: 'watchlist', title: 'Watchlist', icon: Star },
   { id: 'new', title: 'New', icon: Sparkle },
 ];
+/** Calls need members, which read-only chains (Elysium for now) don't have yet. */
+const LEFT_TABS = CHAIN.readOnly ? ALL_LEFT_TABS.filter((t) => t.id !== 'calls') : ALL_LEFT_TABS;
 const LEFT_KEY = 'rushr.trenches.left';
 /** Phone tabs: one scrollable row with the left column's tabs, then the other two columns. */
 type MobileTab = LeftTab | 'almost' | 'migrated';
@@ -125,7 +128,8 @@ interface Filters {
   keyword: string;
 }
 /** Launchpads offered as filter checkboxes, in this order. */
-const FILTER_LAUNCHPADS = ['uniswap-v4', 'pons', 'pons-v3', 'qhooks'] as const;
+/** Launchpads offered per chain (lib/chain.ts). */
+const FILTER_LAUNCHPADS: readonly string[] = CHAIN.slug === 'elysium' ? ['montra', 'uniswap-v4'] : ['uniswap-v4', 'pons', 'pons-v3', 'qhooks'];
 const NO_FILTERS: Filters = {
   minMcap: 0, maxMcap: 0, minVolume: 0, minHolders: 0, maxAgeMin: 0, maxTop10: 0, maxDev: 0,
   hideHighRisk: false, hideCopycat: false, hasSocial: false, launchpads: [], keyword: '',
@@ -162,7 +166,7 @@ function loadFilters(): Record<Column, Filters> {
     const fix = (f: (Partial<Filters> & { launchpad?: string }) | undefined): Filters => {
       const { launchpad, ...rest } = f ?? {};
       const pads = Array.isArray(rest.launchpads) ? rest.launchpads : launchpad ? [launchpad] : [];
-      return { ...NO_FILTERS, ...rest, launchpads: pads.filter((l) => (FILTER_LAUNCHPADS as readonly string[]).includes(l)) };
+      return { ...NO_FILTERS, ...rest, launchpads: pads.filter((l) => FILTER_LAUNCHPADS.includes(l)) };
     };
     return { new: fix(raw.new), almost: fix(raw.almost), migrated: fix(raw.migrated) };
   } catch {
@@ -204,7 +208,7 @@ export function Trenches({
   const [now, setNow] = useState(serverNow);
   const [filters, setFilters] = useState<Record<Column, Filters>>({ new: NO_FILTERS, almost: NO_FILTERS, migrated: NO_FILTERS });
   const [paused, setPaused] = useState<Partial<Record<Column, string[]>>>({});
-  const [leftTab, setLeftTabState] = useState<LeftTab>('calls');
+  const [leftTab, setLeftTabState] = useState<LeftTab>(LEFT_TABS[0]!.id);
   useEffect(() => {
     try {
       const saved = localStorage.getItem(LEFT_KEY) as LeftTab | null;
@@ -448,7 +452,7 @@ function Toolbar({
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2.5">
       <h1 className="text-lg font-semibold tracking-[-0.03em]">Trenches</h1>
-      <span className="rounded-md bg-white/[0.06] px-2 py-0.5 text-xs text-muted">Robinhood Chain</span>
+      <span className="rounded-md bg-white/[0.06] px-2 py-0.5 text-xs text-muted">{CHAIN.name}</span>
       {/* Hidden with the risk labels: spam clones and plain pools stay filtered out by default. */}
       {SHOW_RISK && (
         <>
@@ -468,6 +472,7 @@ function Toolbar({
       </label>
         </>
       )}
+      {!CHAIN.readOnly && (
       <div
         className="ml-auto flex items-center gap-1.5 rounded-xl border border-white/[0.06] bg-surface py-1 pl-3 pr-1 text-xs"
         title="The first Buy amount on every card, in US dollars (converted to ETH at the live price)"
@@ -505,6 +510,7 @@ function Toolbar({
           />
         </label>
       </div>
+      )}
     </div>
   );
 }
@@ -916,7 +922,7 @@ const Row = memo(function Row({
             )}
           </span>
           <span className="relative z-10 ml-auto flex shrink-0 items-center gap-1">
-            {tradingAvailable() ? (
+            {CHAIN.readOnly ? null : tradingAvailable() ? (
               <>
                 <QuickBuyButton token={tradeToken} amountUsd={quick} variant="subtle" />
                 <QuickBuyButton token={tradeToken} amountUsd={quick2} variant="subtle" />

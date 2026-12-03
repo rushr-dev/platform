@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import postgres, { type Sql } from 'postgres';
-import { ROBINHOOD_CHAIN, circulatingSupply, tagHolders } from '@rushr/core';
+import { activeChain, circulatingSupply, tagHolders } from '@rushr/core';
 import { dbUrl, type Env } from './env';
 import { hydrator } from './hydrator';
 import {
@@ -81,6 +81,17 @@ api.get('/tokens', async (c) => {
  * Trending: tokens by swap volume over the last hour (trending.ts, refreshed by the cron every 2 minutes),
  * featured tokens first. Each card carries `trend` {volume1h, trades1h, calls1h, featured}.
  */
+/** This chain and its native token's USD price, read on-chain by the indexer from the busiest native/stable pools. */
+api.get('/chain', async (c) => {
+  const chain = activeChain();
+  const [r] = await c.var.sql<{ value: { usd: number }; updated_at: Date }[]>`select value, updated_at from indexer_state where key = 'eth_usd'`;
+  return c.json(
+    { id: chain.id, slug: chain.slug, name: chain.name, native: { symbol: chain.nativeSymbol, usd: r?.value.usd ?? null, at: r?.updated_at ?? null } },
+    200,
+    cache(30),
+  );
+});
+
 api.get('/tokens/trending', async (c) => {
   const { at, rows } = await readTrending(c.var.sql);
   const cards = await tokenSummaries(c.var.sql, { addresses: rows.map((r) => r.token) });

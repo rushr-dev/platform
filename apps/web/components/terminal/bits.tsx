@@ -103,7 +103,7 @@ export function LaunchpadBadge({ launchpad, migrated = false, size = 16 }: { lau
 /** What the ring around a token's avatar shows. */
 export type AvatarRing = { kind: 'progress'; value: number } | { kind: 'migrated' } | { kind: 'none' };
 
-const CURVE_LAUNCHPADS = new Set(['pons', 'liftfun', 'lift.fun', 'qhooks']);
+const CURVE_LAUNCHPADS = new Set(['pons', 'liftfun', 'lift.fun', 'qhooks', 'montra']);
 const GOLD = '#f5c542';
 
 /**

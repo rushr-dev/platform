@@ -1,4 +1,5 @@
 'use client';
+import { CHAIN } from './chain';
 
 import { useEffect, useState } from 'react';
 import { API_URL } from './api';
@@ -71,7 +72,7 @@ export function useApiPools(address: string): ApiPool[] | null | undefined {
   return pools;
 }
 
-const dsUrl = (pool: string) => `https://dexscreener.com/robinhood/${pool.toLowerCase()}`;
+const dsUrl = (pool: string) => `https://dexscreener.com/${CHAIN.dexscreener ?? 'robinhood'}/${pool.toLowerCase()}`;
 
 export function mergePools(
   api: ApiPool[] | null | undefined,

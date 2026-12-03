@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { API_URL } from './api';
+import { CHAIN } from './chain';
 import { auth } from './auth';
 import { V1, type RunsOn } from './members';
 import type { Callout } from './callouts';
@@ -307,6 +308,23 @@ type DsPairs = {
 
 function loadEth(): Promise<EthQuote | null> {
   if (ethCache && Date.now() - ethCache.at < 60_000) return Promise.resolve(ethCache.q);
+  // Other chains (Elysium): the indexer's own native/USD price (GET /chain), read on-chain from its pools.
+  if (CHAIN.slug !== 'robinhood') {
+    ethInflight ??= fetch(`${API_URL}/chain`)
+      .then((r) => (r.ok ? (r.json() as Promise<{ native?: { usd?: number | null } }>) : null))
+      .then((b) => {
+        const usd = b?.native?.usd;
+        if (!usd) return null;
+        const q = { usd, change24h: null };
+        ethCache = { at: Date.now(), q };
+        return q;
+      })
+      .catch(() => null)
+      .finally(() => {
+        ethInflight = null;
+      });
+    return ethInflight;
+  }
   ethInflight ??= fetch(`https://api.dexscreener.com/latest/dex/tokens/${WETH}`)
     .then((r) => (r.ok ? (r.json() as Promise<DsPairs>) : null))
     .then((b) => {

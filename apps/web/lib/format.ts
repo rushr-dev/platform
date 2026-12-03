@@ -1,3 +1,4 @@
+import { CHAIN } from './chain';
 /** Number and time formatting shared by the terminal. */
 
 export const nf = new Intl.NumberFormat('en-US');
@@ -49,6 +50,7 @@ export const LAUNCHPAD_LABEL: Record<string, string> = {
   'uniswap-v4': 'Uniswap',
   vorta: 'Vorta',
   qhooks: 'QHooks',
+  montra: 'Montra',
 };
 
 /**
@@ -95,8 +97,10 @@ export const usdSigned = (n: number | null | undefined) => (n == null ? '—' : 
 export const pctSigned = (n: number | null | undefined, digits = 1) =>
   n == null || !Number.isFinite(n) ? '—' : `${n >= 0 ? '+' : ''}${n.toFixed(digits)}%`;
 
-export const EXPLORER = 'https://robinhoodchain.blockscout.com';
-export const dexscreenerUrl = (token: string) => `https://dexscreener.com/robinhood/${token}`;
+/** This build's chain explorer (lib/chain.ts). */
+export const EXPLORER = CHAIN.explorer;
+/** DexScreener page for a token, or null where DexScreener doesn't list this chain. */
+export const dexscreenerUrl = (token: string) => (CHAIN.dexscreener ? `https://dexscreener.com/${CHAIN.dexscreener}/${token}` : null);
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 /**
@@ -109,16 +113,8 @@ export function dateUtc(iso: string | number): string {
 }
 export const dateTimeUtc = (iso: string | number) => `${new Date(iso).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
 
-/** Quote tokens (mirrors QUOTES / STOCK_QUOTES in @rushr/core, kept here to keep viem out of the client bundle). */
-const QUOTE_LABEL: Record<string, string> = {
-  '0x0000000000000000000000000000000000000000': 'ETH',
-  '0x0bd7d308f8e1639fab988df18a8011f41eacad73': 'WETH',
-  '0x5fc5360d0400a0fd4f2af552add042d716f1d168': 'USDG',
-  '0x4a0e65a3eccec6dbe60ae065f2e7bb85fae35eea': 'SPCX',
-  '0x5e81213613b6b86eab4c6c50d718d34359459786': 'TTWO',
-  '0xd0601ce157db5bdc3162bbac2a2c8af5320d9eec': 'NVDA',
-};
-export const quoteLabel = (q: string | null | undefined) => (q ? (QUOTE_LABEL[q.toLowerCase()] ?? short(q, 2, 2)) : 'ETH');
+/** Quote tokens of this build's chain (lib/chain.ts mirrors @rushr/core, keeping viem out of the client bundle). */
+export const quoteLabel = (q: string | null | undefined) => (q ? (CHAIN.quoteLabels[q.toLowerCase()] ?? short(q, 2, 2)) : CHAIN.nativeSymbol);
 
 /** Counts: whole numbers under 1,000, then 1.2K / 3.4M. */
 export const countFmt = (n: number | null | undefined) => (n == null || !Number.isFinite(n) ? '—' : Math.abs(n) < 1000 ? String(Math.round(n)) : compact(n));
