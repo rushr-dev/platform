@@ -13,6 +13,8 @@ const COMMON_FUNDER_MIN = 50;
 /** Infra addresses of the active chain (routers, PoolManager): never counted as holders or traders. */
 const excludedAddrs = () => [...chainKit().infra];
 const BURNS = new Set<string>(BURN_ADDRESSES.map((a) => a.toLowerCase()));
+/** Full airdrop scans run at most this often per token (see loadSnapshot). */
+const AIRDROP_TTL_S = 600;
 /** Top holders checked for contract code (one eth_getCode each, cached in wallets.is_contract). */
 const CODE_TOP_HOLDERS = 50;
 
@@ -25,7 +27,11 @@ export async function recomputeSignals(sql: Sql, rpc: Rpc, token: string): Promi
   if (!loaded) return null;
   const { snapshot, devFunder } = loaded;
   const signals = computeSignals(snapshot);
-  await saveSignals(sql, snapshot, { ...signals, contractTax: loaded.contractTax } as TokenSignals, devFunder);
+  await saveSignals(
+    sql, snapshot,
+    { ...signals, contractTax: loaded.contractTax, airdroppedWallets: loaded.airdrop.wallets, airdropCheckedAt: loaded.airdrop.checkedAt } as TokenSignals,
+    devFunder,
+  );
   return signals;
 }
 
@@ -40,6 +46,8 @@ export async function loadSnapshot(
 ): Promise<{
   snapshot: TokenSnapshot; devFunder: string | null; excluded: { wallet: string; amount: bigint; kind: HolderKind }[];
   contractTax: ContractTax | null;
+  /** Airdrop scan result to store with the signals (reused until AIRDROP_TTL_S). */
+  airdrop: { wallets: string[]; checkedAt: number };
 } | null> {
   const [t] = await sql<
     { address: string; symbol: string; name: string; total_supply: string; deployer: string; created_at: Date; created_block: string; main_pool: string | null; launch_indexed: boolean; launchpad: string | null; holders: number }[]
@@ -106,12 +114,29 @@ export async function loadSnapshot(
     };
   }
 
-  // Airdrop-style transfers: one tx sending this token to 10+ wallets with no swap in it.
-  const airdropped = await sql<{ to: string }[]>`
-    select distinct tr.to from transfers tr
-    where tr.token = ${token}
-      and tr.tx in (select tx from transfers where token = ${token} group by tx having count(*) >= 10)
-      and not exists (select 1 from swaps s where s.tx = tr.tx and s.token = ${token})`;
+  // Airdrop-style transfers: one tx sending this token to 10+ wallets with no swap in it. The scan reads the
+  // token's whole transfer history (seconds on busy tokens), so it runs at most every AIRDROP_TTL_S per token;
+  // in between, the last count and the airdropped wallets among the top holders are reused. API reads never scan
+  // when a previous result exists.
+  const [prevAir] = await sql<{ wallets: string[] | null; count: number | null; at: number | null }[]>`
+    select data->'airdroppedWallets' as wallets, (data->>'airdroppedHolders')::int as count, (data->>'airdropCheckedAt')::int as at
+    from signals where token = ${token}`;
+  const nowS = Math.floor(Date.now() / 1000);
+  const reuse = !!prevAir?.wallets && prevAir.at != null && (!rpc || nowS - prevAir.at < AIRDROP_TTL_S);
+  const airdropped = reuse
+    ? prevAir!.wallets!
+    : (
+        await sql<{ to: string }[]>`
+          select distinct tr.to from transfers tr
+          where tr.token = ${token}
+            and tr.tx in (select tx from transfers where token = ${token} group by tx having count(*) >= 10)
+            and not exists (select 1 from swaps s where s.tx = tr.tx and s.token = ${token})`
+      ).map((a) => a.to);
+  const airdroppedCount = reuse ? (prevAir!.count ?? airdropped.length) : airdropped.length;
+  const airdropCheckedAt = reuse ? prevAir!.at! : nowS;
+  // What's kept for reuse: only the airdropped wallets among the top balances (holder tags), not thousands.
+  const topSet = new Set(top.map((h) => h.wallet));
+  const airdroppedTop = airdropped.filter((w) => topSet.has(w));
 
   // Dev record: tokens by the deployer, or by wallets sharing its (non-exchange) funder.
   const devFunder = wallets[t.deployer]?.firstFunder ?? null;
@@ -195,7 +220,8 @@ export async function loadSnapshot(
     })),
     launchIndexed: t.launch_indexed,
     wallets,
-    airdropped: airdropped.map((a) => a.to),
+    airdropped: airdroppedTop,
+    airdroppedCount,
     devTokens: devTokens.map((d) => ({
       address: d.address,
       createdAt: Math.floor(d.created_at.getTime() / 1000),
@@ -214,7 +240,7 @@ export async function loadSnapshot(
     devMoves,
   };
 
-  return { snapshot, devFunder, excluded: others, contractTax };
+  return { snapshot, devFunder, excluded: others, contractTax, airdrop: { wallets: airdroppedTop, checkedAt: airdropCheckedAt } };
 }
 
 /**

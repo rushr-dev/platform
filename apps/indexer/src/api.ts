@@ -148,7 +148,7 @@ api.get('/tokens/:address/trades', async (c) => {
     select tx, log_index, time, trader, side, token_amount, quote, quote_amount,
       price_usd::float8 as price_usd, usd::float8 as usd
     from swaps where token = ${addr(c.req.param('address'))}
-    order by block desc, log_index desc limit ${limit}`;
+    order by time desc, block desc, log_index desc limit ${limit}`;
   return c.json({ trades: rows }, 200, cache(1));
 });
 
@@ -371,7 +371,10 @@ api.get('/stats', async (c) => {
       (select count(*)::int from tokens where created_at > now() - interval '24 hours') as launches_24h,
       (select count(*)::int from signals) as safety_checks,
       (select count(*)::int from signals where risk_level = 'high') as flagged_high_risk,
-      (select count(*)::int from swaps where time > now() - interval '24 hours') as trades_24h`;
-  return c.json(row, 200, cache(30));
+      -- From 1-minute candles (2.5M rows), not swaps (20M+ rows, no index on time alone): counting swaps
+      -- here scanned the 14 GB table on every cache miss and starved the indexer (3 Dec 2026).
+      (select coalesce(sum(trades), 0)::int from candles where interval = '1m' and bucket > now() - interval '24 hours') as trades_24h`;
+  // Served stale-while-revalidate by the edge cache (SWR_ROUTES in index.ts): one recompute per 5 minutes.
+  return c.json(row, 200, cache(300));
 });
 

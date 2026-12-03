@@ -55,6 +55,11 @@ export interface TokenSnapshot {
   wallets: Record<string, SnapshotWallet>;
   /** Wallets that received the token in airdrop-style transfers (one tx sending to many, no swap). */
   airdropped: string[];
+  /**
+   * How many wallets were airdropped, when `airdropped` lists only some of them (the indexer keeps just the
+   * ones among the top holders between full scans). Defaults to airdropped.length.
+   */
+  airdroppedCount?: number;
   /** Tokens launched by the deployer or wallets sharing its funder (excluding this token). */
   devTokens: DevToken[];
   /**
@@ -246,7 +251,7 @@ export function measureTax(samples: TokenSnapshot['taxSamples'] = []): { buyTaxB
  */
 function isFarmCopy(s: TokenSnapshot) {
   if ((s.sameNameDeployers24h ?? 0) < THRESHOLDS.farmDeployers24h) return false;
-  const own = Math.max(0, s.holderCount - s.airdropped.length);
+  const own = Math.max(0, s.holderCount - airdropCount(s));
   return own <= s.twinOrganicHolders;
 }
 
@@ -261,15 +266,15 @@ function isFarmCopy(s: TokenSnapshot) {
 function isCopycat(s: TokenSnapshot) {
   const t = s.earlierTwin;
   if (!t) return false;
-  const own = Math.max(0, s.holderCount - s.airdropped.length);
+  const own = Math.max(0, s.holderCount - airdropCount(s));
   const squat = t.organicHolders < Math.max(THRESHOLDS.copycatTwinMinHolders, own / THRESHOLDS.copycatSquatRatio);
   return !squat;
 }
 
 /** Share of holders that were airdropped (0 below the minimum count, so a handful never matters). */
 function airdropShare(s: TokenSnapshot) {
-  if (s.airdropped.length < THRESHOLDS.spamAirdroppedHolders) return 0;
-  return s.airdropped.length / Math.max(s.holderCount, s.airdropped.length);
+  if (airdropCount(s) < THRESHOLDS.spamAirdroppedHolders) return 0;
+  return airdropCount(s) / Math.max(s.holderCount, airdropCount(s));
 }
 
 const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000';
@@ -289,6 +294,8 @@ export function devActivity(s: TokenSnapshot, devHeldPct: number): DevActivity |
     soldAll: last.kind === 'sell' && devHeldPct < 0.1,
   };
 }
+
+const airdropCount = (s: TokenSnapshot) => s.airdroppedCount ?? s.airdropped.length;
 
 const isPlainPool = (launchpad: string | null) => !launchpad || launchpad === 'uniswap-v4';
 
@@ -414,7 +421,7 @@ export function computeSignals(s: TokenSnapshot): TokenSignals {
     bundledStillHeldPct: s.launchIndexed ? round1(pct(sumHeld(bundle.map((b) => b.trader)), circ)) : null,
     insidersPct: round1(pct(sumHeld(insiders), circ)),
     freshWalletsPct: s.holders.length ? round1((fresh.length / s.holders.length) * 100) : 0,
-    airdroppedHolders: s.airdropped.length,
+    airdroppedHolders: airdropCount(s),
     dev,
     buyTaxBps: tax.buyTaxBps,
     sellTaxBps: tax.sellTaxBps,

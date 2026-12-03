@@ -305,7 +305,7 @@ export async function recentTrades(sql: Sql, token: string, limit = 200) {
       quote_amount: string; pool: string; price_usd: number | null; usd: number | null }[]
   >`select tx, log_index, time, trader, side, token_amount::text, quote, quote_amount::text, pool,
       price_usd::float8 as price_usd, usd::float8 as usd
-    from swaps where token = ${token} order by block desc, log_index desc limit ${limit}`;
+    from swaps where token = ${token} order by time desc, block desc, log_index desc limit ${limit}`;
   return rows.map((r) => ({
     tx: r.tx, logIndex: r.log_index, time: Math.floor(r.time.getTime() / 1000), trader: r.trader, side: r.side,
     tokenAmount: r.token_amount, quoteAmount: r.quote_amount, quote: r.quote, pool: r.pool,

@@ -285,3 +285,11 @@ describe('dev activity', () => {
     expect(s.devActivity?.soldAll).toBe(false);
   });
 });
+
+describe('airdrop count', () => {
+  it('uses airdroppedCount when only some airdropped wallets are listed', () => {
+    const s = computeSignals(base({ launchpad: 'uniswap-v4', holderCount: 100, airdropped: ['w1'], airdroppedCount: 80 }));
+    expect(s.airdroppedHolders).toBe(80);
+    expect(s.spam).toBe(true);
+  });
+});
