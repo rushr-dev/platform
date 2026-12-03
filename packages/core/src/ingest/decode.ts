@@ -1,16 +1,6 @@
 import { decodeEventLog, toEventSelector, type Address, type Hex } from 'viem';
-import {
-  ABIS,
-  INFRA_ADDRESSES,
-  NATIVE_ETH,
-  ETH_USD_REFERENCE_POOLS,
-  QUOTES,
-  STOCK_QUOTES,
-  TOPICS,
-  UNISWAP,
-  launchpadForHook,
-  type LaunchpadId,
-} from '../chain/robinhood';
+import { ABIS, NATIVE_ETH, TOPICS, type LaunchpadId } from '../chain/robinhood';
+import { chainKit } from '../chain/active';
 
 /** eth_getLogs entry (Alchemy includes blockTimestamp). */
 export interface RawLog {
@@ -45,7 +35,13 @@ export function tradeTopics(): Hex[] {
 
 /** Launches, pool creations and migrations only (sparse): the first pass of a full-history backfill. */
 export function catalogTopics(): Hex[] {
-  return [TOPIC0.v4Initialize, DOPPLER_CREATE, DOPPLER_MIGRATE, TOPICS.liftLaunch, ...PONS_LAUNCH_TOPICS, TOPICS.ponsGraduate];
+  return [TOPIC0.v4Initialize, DOPPLER_CREATE, DOPPLER_MIGRATE, TOPICS.liftLaunch, ...PONS_LAUNCH_TOPICS, TOPICS.ponsGraduate, ...montraTopics()];
+}
+
+/** Montra launch and graduation events, on chains that have Montra (Elysium). */
+function montraTopics(): Hex[] {
+  const m = chainKit().montra;
+  return m ? [m.tokenLaunched, m.graduated] : [];
 }
 
 /** All topic0s the indexer subscribes to, for one OR-filtered eth_getLogs call. */
@@ -61,6 +57,7 @@ export function subscribedTopics(): Hex[] {
     TOPICS.ponsBuy,
     TOPICS.ponsSell,
     TOPICS.ponsGraduate,
+    ...montraTopics(),
     ...PAIR_SWAP_TOPICS,
   ];
 }
@@ -178,12 +175,6 @@ export interface DecodeResult {
   unknownPairs: string[];
 }
 
-const ETH_LIKE = new Set<string>([NATIVE_ETH, QUOTES.WETH]);
-/** Quotes a stock token can be traded against on its own page. */
-const CORE_QUOTES = new Set<string>([NATIVE_ETH, QUOTES.WETH, QUOTES.USDG]);
-const QUOTE_SET = new Set<string>([NATIVE_ETH, QUOTES.WETH, QUOTES.USDG, ...Object.values(STOCK_QUOTES)]);
-const INFRA = new Set<string>(INFRA_ADDRESSES.map((a) => a.toLowerCase()));
-const POOL_MANAGER = UNISWAP.v4.poolManager.toLowerCase();
 
 const lc = (a: string) => a.toLowerCase() as Address;
 const topicAddr = (t: Hex | undefined) => lc(`0x${(t ?? '').slice(26)}`);
@@ -204,13 +195,18 @@ function meta(l: RawLog) {
  * Transfer comes before its launch event in the same tx), then swaps and transfers.
  */
 export function decodeLogs(logs: RawLog[], ctx: DecodeContext): DecodeResult {
+  // Chain lookups (native, wrapped native, stable, quotes, PoolManagers, launchpads) for the active chain.
+  const k = chainKit();
+  const ETH_LIKE = k.nativeLike;
+  const CORE_QUOTES = k.coreQuotes; // quotes a quote-token can be traded against on its own page
+  const QUOTE_SET = k.quoteSet;
   const out: DecodeResult = { launches: [], pools: [], swaps: [], transfers: [], migrations: [], ethUsd: [], unknownPools: [], unknownPairs: [] };
   const unknown = new Set<string>();
   const unknownPairs = new Set<string>();
   const newPools = new Map<string, PoolInfo>();
   const newTokens = new Set<string>();
   const launchByToken = new Map<string, Launch>();
-  const refPools = new Map<string, { ethIs0: boolean }>(ETH_USD_REFERENCE_POOLS.map((id) => [id, { ethIs0: true }])); // ETH/USDG pools for price
+  const refPools = new Map<string, { ethIs0: boolean }>(k.chain.nativeUsdReferencePools.map((id) => [id.toLowerCase(), { ethIs0: true }])); // native/stable pools for price
   const getPool = (id: string) => newPools.get(id) ?? ctx.getPool(id);
   const tracked = (t: string) => newTokens.has(t) || ctx.isTracked(t as Address);
   // v3/v2 pools are contracts holding the token: never the trader.
@@ -223,7 +219,7 @@ export function decodeLogs(logs: RawLog[], ctx: DecodeContext): DecodeResult {
   for (const l of logs) {
     const t0 = l.topics[0];
     const m = meta(l);
-    if (t0 === TOPIC0.v4Initialize && lc(l.address) === POOL_MANAGER) {
+    if (t0 === TOPIC0.v4Initialize && k.poolManagers.has(lc(l.address))) {
       const ev = decodeEventLog({ abi: ABIS.v4PoolManager, eventName: 'Initialize', data: l.data, topics: l.topics as never });
       const c0 = lc(ev.args.currency0);
       const c1 = lc(ev.args.currency1);
@@ -232,7 +228,7 @@ export function decodeLogs(logs: RawLog[], ctx: DecodeContext): DecodeResult {
       const q0 = QUOTE_SET.has(c0) && !(c0 === focus && CORE_QUOTES.has(c1));
       const q1 = QUOTE_SET.has(c1) && !(c1 === focus && CORE_QUOTES.has(c0));
       if (q0 && q1) {
-        if ((ETH_LIKE.has(c0) && c1 === QUOTES.USDG) || (ETH_LIKE.has(c1) && c0 === QUOTES.USDG)) {
+        if ((ETH_LIKE.has(c0) && c1 === k.stable) || (ETH_LIKE.has(c1) && c0 === k.stable)) {
           refPools.set(id, { ethIs0: ETH_LIKE.has(c0) });
         }
         continue;
@@ -245,7 +241,7 @@ export function decodeLogs(logs: RawLog[], ctx: DecodeContext): DecodeResult {
         quote: q0 ? c0 : c1,
         tokenIsCurrency0: !q0,
         dex: 'uniswap-v4',
-        launchpad: launchpadForHook(hooks) ?? 'uniswap-v4',
+        launchpad: k.launchpadForHook(hooks) ?? 'uniswap-v4',
         hooks: hooks === NATIVE_ETH ? null : hooks,
         fee: Number(ev.args.fee),
         tickSpacing: Number(ev.args.tickSpacing),
@@ -301,6 +297,22 @@ export function decodeLogs(logs: RawLog[], ctx: DecodeContext): DecodeResult {
       };
       newPools.set(curve, pool);
       out.pools.push(pool);
+    } else if (k.montra && t0 === k.montra.tokenLaunched && lc(l.address) === k.montra.launcher) {
+      // Montra: topics [sig, token, creator, poolId]. The pool's Initialize comes earlier in the same tx.
+      const token = topicAddr(l.topics[1]);
+      const poolId = (l.topics[3] ?? '').toLowerCase() || null;
+      const pool = poolId ? newPools.get(poolId) : undefined;
+      newTokens.add(token);
+      const prev = launchByToken.get(token);
+      launchByToken.set(token, {
+        token, launchpad: 'montra', creator: topicAddr(l.topics[2]), quote: pool?.quote ?? prev?.quote ?? NATIVE_ETH,
+        pool: poolId ?? prev?.pool ?? null, block: m.block, time: m.time, tx: m.tx,
+      });
+    } else if (k.montra && t0 === k.montra.graduated && lc(l.address) === k.montra.hook) {
+      // Montra graduation: emitted inside a normal swap; liquidity stays in the same pool.
+      const poolId = (l.topics[1] ?? '').toLowerCase();
+      const pool = getPool(poolId);
+      if (pool) out.migrations.push({ token: pool.token, pool: poolId, block: m.block, time: m.time });
     } else if (t0 === DOPPLER_MIGRATE) {
       out.migrations.push({ token: topicAddr(l.topics[1]), pool: topicAddr(l.topics[2]), block: m.block, time: m.time });
     } else if (t0 === TOPICS.ponsGraduate) {
@@ -352,7 +364,7 @@ export function decodeLogs(logs: RawLog[], ctx: DecodeContext): DecodeResult {
   for (const l of logs) {
     const t0 = l.topics[0];
     const m = meta(l);
-    if (t0 === TOPIC0.v4Swap && lc(l.address) === POOL_MANAGER) {
+    if (t0 === TOPIC0.v4Swap && k.poolManagers.has(lc(l.address))) {
       const id = (l.topics[1] ?? '').toLowerCase();
       const ref = refPools.get(id);
       const a0 = signed128(word(l.data, 0));
@@ -454,7 +466,8 @@ export function resolveTrader(
   isPool: (a: Address) => boolean = () => false,
 ): Address {
   const own = (transfers ?? []).filter((t) => t.token === token);
-  const skip = (a: Address) => INFRA.has(a) || isPool(a);
+  const infra = chainKit().infra;
+  const skip = (a: Address) => infra.has(a) || isPool(a);
   if (side === 'buy') {
     for (let i = own.length - 1; i >= 0; i--) {
       const to = own[i]!.to;

@@ -4,6 +4,7 @@ import { ROBINHOOD } from './robinhood';
 import { ELYSIUM } from './elysium';
 
 export type { ChainConfig } from './config';
+export { setActiveChain, activeChain, chainKit, type ChainKit } from './active';
 export { ELYSIUM, ELYSIUM_TOKENS, ELYSIUM_TOPICS, ELYSIUM_LAUNCHPADS, HYPE_USD_REFERENCE_POOLS } from './elysium';
 
 /** Robinhood Chain is the default everywhere a chain isn't given (every existing URL and row). */
