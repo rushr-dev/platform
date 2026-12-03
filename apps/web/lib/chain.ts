@@ -1,11 +1,22 @@
 /**
- * The chain this web build serves. One build per chain: app.rushr.trade is Robinhood Chain (default),
- * elysium.rushr.trade is built with NEXT_PUBLIC_CHAIN=elysium and its own NEXT_PUBLIC_API_URL. Kept as plain
- * data (no viem) so it stays out of the way of the client bundle; addresses mirror @rushr/core's chain registry.
+ * The chains the terminal shows. One site (app.rushr.trade) serves every chain: the visitor picks one in the
+ * trenches' chain menu, which stores it in the `rushr_chain` cookie and reloads. `?chain=elysium` on any terminal
+ * link sets the same cookie (middleware.ts), so links can point at a chain.
+ *
+ * Each chain has its own indexer API. Market data (tokens, trades, candles, holders, search, the live feed) comes
+ * from the chosen chain's API; members, wallets, trading, cashback and $RUSHR stay on Robinhood Chain, Rushr's
+ * home chain (HOME_API_URL in lib/api.ts).
+ *
+ * Kept as plain data (no viem) so it stays out of the way of the client bundle; addresses mirror @rushr/core's
+ * chain registry.
  */
+export type ChainSlug = 'robinhood' | 'elysium';
+
 export interface WebChain {
-  slug: 'robinhood' | 'elysium';
+  slug: ChainSlug;
   name: string;
+  /** Short label for the chain menu. */
+  short: string;
   nativeSymbol: string;
   /** address (lowercase) → symbol, for quote labels. */
   quoteLabels: Record<string, string>;
@@ -13,18 +24,24 @@ export interface WebChain {
   explorer: string;
   /** DexScreener chain slug, or null where DexScreener doesn't list the chain. */
   dexscreener: string | null;
-  /** Read-only: market data only, no trading, wallet or members on this chain yet. */
+  /** Read-only: market data only, no trading or calls on this chain yet. */
   readOnly: boolean;
-  /** Where the other chains' terminals live, for the chain switch. */
-  appUrl: string;
+  /** This chain's indexer API. */
+  apiUrl: string;
+  /** Launchpads the trenches filter offers. */
+  launchpads: readonly string[];
+  /** Dot colour in the chain menu. */
+  color: string;
 }
 
 const NATIVE = '0x0000000000000000000000000000000000000000';
+export const CHAIN_COOKIE = 'rushr_chain';
 
-export const CHAINS: Record<WebChain['slug'], WebChain> = {
+export const CHAINS: Record<ChainSlug, WebChain> = {
   robinhood: {
     slug: 'robinhood',
     name: 'Robinhood Chain',
+    short: 'Robinhood',
     nativeSymbol: 'ETH',
     quoteLabels: {
       [NATIVE]: 'ETH',
@@ -37,11 +54,14 @@ export const CHAINS: Record<WebChain['slug'], WebChain> = {
     explorer: 'https://robinhoodchain.blockscout.com',
     dexscreener: 'robinhood',
     readOnly: false,
-    appUrl: 'https://app.rushr.trade',
+    apiUrl: process.env.NEXT_PUBLIC_API_URL ?? 'https://api.rushr.trade',
+    launchpads: ['uniswap-v4', 'pons', 'pons-v3', 'qhooks'],
+    color: '#CCFF00',
   },
   elysium: {
     slug: 'elysium',
     name: 'Elysium',
+    short: 'Elysium',
     nativeSymbol: 'HYPE',
     quoteLabels: {
       [NATIVE]: 'HYPE',
@@ -53,8 +73,37 @@ export const CHAINS: Record<WebChain['slug'], WebChain> = {
     explorer: 'https://elysium.kinetiq.xyz/explorer',
     dexscreener: null,
     readOnly: true,
-    appUrl: 'https://elysium.rushr.trade',
+    apiUrl: process.env.NEXT_PUBLIC_API_URL_ELYSIUM ?? 'https://api-elysium.rushr.trade',
+    launchpads: ['montra', 'uniswap-v4'],
+    color: '#7DD3C0',
   },
 };
 
-export const CHAIN: WebChain = CHAINS[process.env.NEXT_PUBLIC_CHAIN === 'elysium' ? 'elysium' : 'robinhood'];
+export const HOME_CHAIN = CHAINS.robinhood;
+
+/**
+ * Chains switched on in this build. Elysium joins with NEXT_PUBLIC_ELYSIUM=1 once its indexer is live; until
+ * then the chain menu hides it and a stale cookie or ?chain=elysium falls back to Robinhood Chain.
+ */
+export const LIVE_CHAINS: WebChain[] = [HOME_CHAIN, ...(process.env.NEXT_PUBLIC_ELYSIUM === '1' ? [CHAINS.elysium] : [])];
+
+/** A cookie or query value → a live chain (anything unknown or switched off is Robinhood Chain). */
+export const chainOf = (slug: string | null | undefined): WebChain => LIVE_CHAINS.find((c) => c.slug === slug) ?? HOME_CHAIN;
+
+/**
+ * The chain of this page load, for code outside React render (fetches, sockets, module constants). In the
+ * browser it's read once from the cookie: switching chains reloads the page. On the server it's always the home
+ * chain, so server code passes the request's chain explicitly (chainFromCookies in lib/chain-server.ts), and
+ * render code uses useChain() so the server HTML and the browser agree.
+ */
+export const CHAIN: WebChain =
+  typeof document === 'undefined' ? HOME_CHAIN : chainOf(document.cookie.match(/(?:^|;\s*)rushr_chain=([a-z]+)/)?.[1]);
+
+/** Switch chains: remember the choice for a year and reload into the trenches. */
+export function switchChain(slug: ChainSlug) {
+  document.cookie = `${CHAIN_COOKIE}=${slug}; path=/; max-age=31536000; samesite=lax${location.protocol === 'https:' ? '; secure' : ''}`;
+  location.assign('/trenches');
+}
+
+export const explorerOf = (c: WebChain) => c.explorer;
+export const dexscreenerOf = (c: WebChain, token: string) => (c.dexscreener ? `https://dexscreener.com/${c.dexscreener}/${token}` : null);

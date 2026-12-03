@@ -1,11 +1,12 @@
 'use client';
 
 import Link from 'next/link';
+import { useChain } from '@/lib/chain-context';
 import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowSquareOut, ArrowsOut, X } from '@phosphor-icons/react';
 import { API_URL, type TokenCard } from '@/lib/api';
-import { age, compact, EXPLORER, nf, pct, short, usd, usdSigned } from '@/lib/format';
+import { age, compact, nf, pct, short, usd, usdSigned } from '@/lib/format';
 import { useNow } from '@/lib/now';
 import {
   coversLaunch,
@@ -83,6 +84,7 @@ const Th = ({ children, right, className = '' }: { children?: React.ReactNode; r
 );
 
 function Wallet({ wallet, tags, onMaker }: { wallet: string; tags: MakerTag[]; onMaker?: (w: string) => void }) {
+  const { explorer } = useChain();
   return (
     <span className="flex flex-wrap items-center gap-1.5">
       {onMaker ? (
@@ -92,7 +94,7 @@ function Wallet({ wallet, tags, onMaker }: { wallet: string; tags: MakerTag[]; o
       ) : (
         <span className="font-mono text-ink/85">{short(wallet, 3, 4)}</span>
       )}
-      <a href={`${EXPLORER}/address/${wallet}`} target="_blank" rel="noreferrer" aria-label="Open wallet in explorer" className="text-muted hover:text-ink">
+      <a href={`${explorer}/address/${wallet}`} target="_blank" rel="noreferrer" aria-label="Open wallet in explorer" className="text-muted hover:text-ink">
         <ArrowSquareOut size={11} />
       </a>
       <TagList tags={tags} compact max={4} />
@@ -124,6 +126,7 @@ export function HoldersTab({
   decimals: number;
   onMaker: (w: string) => void;
 }) {
+  const { explorer } = useChain();
   const [only, setOnly] = useState<MakerTag | null>(null);
   const rows = useMemo(
     () => (holders ?? []).map((h, i) => ({ h, rank: i + 1, tags: makerTags(h.wallet, ctx) })),
@@ -200,7 +203,7 @@ export function HoldersTab({
                 <td className="hidden pr-3 text-right font-mono text-ink/80 sm:table-cell">{usd(amount != null && priceUsd ? amount * priceUsd : null)}</td>
                 <td className="hidden pr-3 text-right font-mono text-muted md:table-cell">
                   {h.funder ? (
-                    <a href={`${EXPLORER}/address/${h.funder}`} target="_blank" rel="noreferrer" className="hover:text-ink">
+                    <a href={`${explorer}/address/${h.funder}`} target="_blank" rel="noreferrer" className="hover:text-ink">
                       {short(h.funder, 3, 3)}
                     </a>
                   ) : (
@@ -408,6 +411,7 @@ export function EarlyBuyersTab({
 /* ------------------------------------------------------------------ dev tokens */
 
 export function DevTokensTab({ deployer, self, serverNow }: { deployer: string; self: string; serverNow: number }) {
+  const { explorer } = useChain();
   const { data, error, pending } = useFetch<{ tokens: TokenCard[] }>(deployer ? `${API_URL}/dev/${deployer}` : null);
   const now = useNow(serverNow);
   if (!deployer || pending) return <Fetching />;
@@ -428,7 +432,7 @@ export function DevTokensTab({ deployer, self, serverNow }: { deployer: string; 
         <span>
           Best ATH <span className="font-mono text-ink">{usd(best || null)}</span>
         </span>
-        <a href={`${EXPLORER}/address/${deployer}`} target="_blank" rel="noreferrer" className="ml-auto font-mono hover:text-ink">
+        <a href={`${explorer}/address/${deployer}`} target="_blank" rel="noreferrer" className="ml-auto font-mono hover:text-ink">
           {short(deployer)}
         </a>
       </div>

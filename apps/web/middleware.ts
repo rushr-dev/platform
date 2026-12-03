@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { buildCsp, newNonce } from '@/components/trade/csp';
+import { CHAIN_COOKIE, LIVE_CHAINS } from '@/lib/chain';
 
 /** Terminal routes: served on app.rushr.trade, with the strict per-request-nonce CSP (see components/trade/csp.ts). */
 const APP_ROUTES = /^\/(trenches|token|stocks|feed|swap|settings|me|u|leaderboard|agents)(\/|$)/;
@@ -7,7 +8,7 @@ const APP_ROUTES = /^\/(trenches|token|stocks|feed|swap|settings|me|u|leaderboar
 const SITE_ROUTES = /^\/(terms|privacy|risk|whitepaper|transparency)(\/|$)/;
 const LOCAL = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
 const SITE_HOST = 'rushr.trade';
-/** This build's terminal host: app.rushr.trade, or elysium.rushr.trade for the Elysium build (lib/chain.ts). */
+/** The terminal's host (every chain is served here; lib/chain.ts). */
 const APP_HOST = new URL(process.env.NEXT_PUBLIC_APP_URL ?? 'https://app.rushr.trade').host;
 /** Browsers remember to use https for a year (no includeSubDomains/preload until every subdomain is https-only). */
 const HSTS = 'max-age=31536000';
@@ -34,6 +35,8 @@ function redirect(req: NextRequest, host: string, pathname = req.nextUrl.pathnam
  *    back, and app.rushr.trade/ opens the trenches. Locally one dev server serves everything.
  * 3. Strict CSP with a per-request nonce on the terminal pages. Next.js reads the nonce from the request's
  *    CSP header and puts it on its own scripts; these routes render dynamically.
+ * 4. `?chain=elysium` on a terminal link picks that chain: it's stored in the chain cookie (lib/chain.ts) and
+ *    applied to this very request, so a shared link opens on the right chain.
  */
 export function middleware(req: NextRequest) {
   const host = (req.headers.get('host') ?? req.nextUrl.host).toLowerCase();
@@ -51,12 +54,20 @@ export function middleware(req: NextRequest) {
   let res: NextResponse;
   if (APP_ROUTES.test(path)) {
     const nonce = newNonce();
-    const csp = buildCsp({ nonce, dev: process.env.NODE_ENV !== 'production', apiUrl: process.env.NEXT_PUBLIC_API_URL });
+    const csp = buildCsp({ nonce, dev: process.env.NODE_ENV !== 'production', apiUrls: LIVE_CHAINS.map((c) => c.apiUrl) });
     const headers = new Headers(req.headers);
     headers.set('x-nonce', nonce);
     headers.set('content-security-policy', csp);
+    const picked = req.nextUrl.searchParams.get('chain');
+    const chain = picked && LIVE_CHAINS.some((c) => c.slug === picked) ? picked : null;
+    if (chain) {
+      const others = (req.headers.get('cookie') ?? '').split(/;\s*/).filter((c) => c && !c.startsWith(`${CHAIN_COOKIE}=`));
+      headers.set('cookie', [...others, `${CHAIN_COOKIE}=${chain}`].join('; '));
+    }
     res = NextResponse.next({ request: { headers } });
     res.headers.set('content-security-policy', csp);
+    // Readable by the page's scripts on purpose: lib/chain.ts reads it to pick the chain's API.
+    if (chain) res.cookies.set(CHAIN_COOKIE, chain, { path: '/', maxAge: 31_536_000, sameSite: 'lax', secure: !local, httpOnly: false });
   } else {
     res = NextResponse.next();
   }

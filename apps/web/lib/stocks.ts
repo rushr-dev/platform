@@ -1,5 +1,5 @@
 /** Robinhood's tokenized stocks from the indexer's GET /stocks (apps/indexer/src/stocks.ts). */
-import { API_URL } from './api';
+import { HOME_API_URL } from './api';
 
 export interface StockRow {
   address: string;
@@ -41,7 +41,7 @@ export const STOCKS_REFRESH_MS = 30_000;
 /** Server or browser read; null on any error so the page still renders. */
 export async function getStocks(revalidate = 30): Promise<StocksData | null> {
   try {
-    const res = await fetch(`${API_URL}/stocks`, { next: { revalidate }, signal: AbortSignal.timeout(6_000) });
+    const res = await fetch(`${HOME_API_URL}/stocks`, { next: { revalidate }, signal: AbortSignal.timeout(6_000) });
     if (!res.ok) {
       await res.body?.cancel();
       return null;

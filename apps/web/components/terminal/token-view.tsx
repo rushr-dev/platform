@@ -4,8 +4,8 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { CaretLeft, CaretRight, Check, CheckCircle, Copy, Info, Lightning, Warning, WarningOctagon } from '@phosphor-icons/react';
 import { API_URL, type Candle, type SignalReason, type TokenDetail } from '@/lib/api';
-import { ageLong, compact, dateTimeUtc, dateUtc, dexscreenerUrl, EXPLORER, quoteLabel, LAUNCHPAD_LABEL, nf, pct, pctSigned, price, short, usd, usdSigned } from '@/lib/format';
-import { CHAIN } from '@/lib/chain';
+import { ageLong, compact, dateTimeUtc, dateUtc, dexscreenerUrl, quoteLabel, LAUNCHPAD_LABEL, nf, pct, pctSigned, price, short, usd, usdSigned } from '@/lib/format';
+import { useChain } from '@/lib/chain-context';
 import { useTopic } from '@/lib/feed/react';
 import { tokenSpec, type ServerStats, type TokenState } from '@/lib/feed/topics';
 import { useNow } from '@/lib/now';
@@ -68,6 +68,7 @@ export function TokenView({
   candlesP: Promise<Candle[]>;
   serverNow: number;
 }) {
+  const chain = useChain();
   // Header data from the server render, then the feed: snapshot (the streamed trade list today,
   // a socket snapshot on v2) plus live deltas.
   const live = useTopic<TokenState>(`token:${detail.address}`, () => tokenSpec(detail, tradesP));
@@ -109,7 +110,7 @@ export function TokenView({
   const apiPools = useApiPools(detail.address);
   // v2 snapshots carry pools; until then (and on v1) the HTTP endpoint, then DexScreener.
   const feedPools = live.data.pools;
-  const pools = useMemo(() => mergePools(feedPools ?? apiPools, pairs, quoteLabel), [feedPools, apiPools, pairs]);
+  const pools = useMemo(() => mergePools(feedPools ?? apiPools, pairs, (q) => quoteLabel(q, chain)), [feedPools, apiPools, pairs, chain]);
 
   const showMaker = useCallback((w: string | null) => {
     setMaker(w);
@@ -194,12 +195,12 @@ export function TokenView({
     <div className={`h-full overflow-y-auto lg:overflow-hidden ${!pro && trading ? 'pb-20 lg:pb-0' : ''}`}>
       <div
         className={`grid gap-2 p-2 lg:h-full lg:min-h-0 lg:grid-cols-[minmax(0,1fr)_340px] ${
-          CHAIN.readOnly ? '' : callsOpen ? 'xl:grid-cols-[300px_minmax(0,1fr)_340px]' : 'xl:grid-cols-[40px_minmax(0,1fr)_340px]'
+          chain.readOnly ? '' : callsOpen ? 'xl:grid-cols-[300px_minmax(0,1fr)_340px]' : 'xl:grid-cols-[40px_minmax(0,1fr)_340px]'
         }`}
       >
         {/* Wide screens: calls in their own column, collapsible so the chart can take the room. */}
         {/* No calls on a read-only chain (Elysium for now): members aren't there yet. */}
-        {wide && !CHAIN.readOnly && (
+        {wide && !chain.readOnly && (
           <section className="flex min-h-0 flex-col overflow-hidden rounded-2xl border border-white/[0.06] bg-surface" aria-label={`Calls on ${t.symbol}`}>
             {callsOpen ? (
               <>
@@ -297,9 +298,9 @@ export function TokenView({
             <>
               {/* On phones the trade card opens from the sticky Buy/Sell bar instead. */}
               {trading ? desktop && <SimpleTrade token={tradeToken} priceUsd={priceNow} position={position} /> : <TradeSoon symbol={t.symbol} />}
-              {!CHAIN.readOnly && <PositionCard t={t} position={position} supply={supply} />}
+              {!chain.readOnly && <PositionCard t={t} position={position} supply={supply} />}
               {t.address.toLowerCase() === RUSHR_TOKEN && <HolderTiers />}
-              {!CHAIN.readOnly && <ThesisBox t={t} position={position} />}
+              {!chain.readOnly && <ThesisBox t={t} position={position} />}
               <About
                 t={t}
                 server={live.data.stats}
@@ -433,6 +434,7 @@ function ModeSwitch() {
 /* ------------------------------------------------------------------ header */
 
 function Header({ t, pools, priceNow, serverNow }: { t: TokenDetail; pools: Pools; priceNow: number | null; serverNow: number }) {
+  const chain = useChain();
   const [copied, setCopied] = useState(false);
   const now = useNow(serverNow);
   const copy = () => {
@@ -471,11 +473,11 @@ function Header({ t, pools, priceNow, serverNow }: { t: TokenDetail; pools: Pool
               {known(t.created_at) ? ageLong(created, now) : 'age —'}
             </span>
             <span>·</span>
-            <a href={`${EXPLORER}/token/${t.address}`} target="_blank" rel="noreferrer" className="rounded bg-white/[0.05] px-1.5 py-px hover:text-ink">
+            <a href={`${chain.explorer}/token/${t.address}`} target="_blank" rel="noreferrer" className="rounded bg-white/[0.05] px-1.5 py-px hover:text-ink">
               Explorer
             </a>
-            {dexscreenerUrl(t.address) && (
-              <a href={dexscreenerUrl(t.address)!} target="_blank" rel="noreferrer" className="rounded bg-white/[0.05] px-1.5 py-px hover:text-ink">
+            {dexscreenerUrl(t.address, chain) && (
+              <a href={dexscreenerUrl(t.address, chain)!} target="_blank" rel="noreferrer" className="rounded bg-white/[0.05] px-1.5 py-px hover:text-ink">
                 DexScreener
               </a>
             )}
@@ -667,6 +669,7 @@ function Ratio({ left, label }: { left: number; label: string }) {
 
 /** Shown while trading is off (NEXT_PUBLIC_SWAP_ENABLED unset): what the trade box will do. */
 function TradeSoon({ symbol }: { symbol: string }) {
+  const chain = useChain();
   const [side, setSide] = useState<'buy' | 'sell'>('buy');
   const [amount, setAmount] = useState('0.1');
   return (
@@ -691,7 +694,7 @@ function TradeSoon({ symbol }: { symbol: string }) {
           aria-label="Amount"
           className="w-full bg-transparent font-mono text-lg outline-none"
         />
-        <span className="font-mono text-sm text-muted">{side === 'buy' ? CHAIN.nativeSymbol : '%'}</span>
+        <span className="font-mono text-sm text-muted">{side === 'buy' ? chain.nativeSymbol : '%'}</span>
       </div>
       <div className="mt-2 grid grid-cols-4 gap-1.5">
         {(side === 'buy' ? ['0.01', '0.05', '0.1', '0.5'] : ['25', '50', '75', '100']).map((v) => (
@@ -711,7 +714,7 @@ function TradeSoon({ symbol }: { symbol: string }) {
         disabled
         className="mt-3 flex w-full items-center justify-center gap-2 rounded-xl bg-white/[0.06] py-3 text-sm font-semibold text-muted"
       >
-        <Lightning size={14} weight="fill" /> {CHAIN.readOnly ? `Trading on ${CHAIN.name} opens soon` : 'Trading opens soon'}
+        <Lightning size={14} weight="fill" /> {chain.readOnly ? `Trading on ${chain.name} opens soon` : 'Trading opens soon'}
       </button>
       <p className="mt-2 text-center text-[11px] text-muted">
         {side === 'buy' ? 'Buy' : 'Sell'} ${symbol} non-custodially, from this screen.
@@ -730,11 +733,12 @@ const SOURCE_NOTE = {
 } as const;
 
 function PoolPanel({ t, pools, supply, serverNow }: { t: TokenDetail; pools: Pools; supply: number; serverNow: number }) {
+  const chain = useChain();
   const [all, setAll] = useState(false);
   const now = useNow(serverNow);
   const [copied, setCopied] = useState(false);
   const pool = t.main_pool ?? null;
-  const quote = quoteLabel(t.quote);
+  const quote = quoteLabel(t.quote, chain);
   const rows = pools.rows;
   const list = all ? rows : rows.slice(0, 4);
   return (
@@ -878,6 +882,7 @@ function Safety({ t, grid = true }: { t: TokenDetail; grid?: boolean }) {
 }
 
 function DevRecord({ t }: { t: TokenDetail }) {
+  const chain = useChain();
   const d = t.dev;
   return (
     <div className="rounded-2xl border border-white/[0.06] bg-surface p-4">
@@ -885,7 +890,7 @@ function DevRecord({ t }: { t: TokenDetail }) {
         <h2 className="text-sm font-semibold">Dev record</h2>
         {SHOW_SERIAL_DEV && t.serial_launcher && <span className="rounded-md bg-risk-high/15 px-1.5 py-0.5 text-[10px] font-semibold text-risk-high">serial launcher</span>}
       </div>
-      <a href={`${EXPLORER}/address/${t.deployer}`} target="_blank" rel="noreferrer" className="mt-1 block font-mono text-xs text-muted hover:text-ink">
+      <a href={`${chain.explorer}/address/${t.deployer}`} target="_blank" rel="noreferrer" className="mt-1 block font-mono text-xs text-muted hover:text-ink">
         {short(t.deployer)}
       </a>
       {d ? (
@@ -962,9 +967,10 @@ function Tabs({
   thesesCount: number | null;
   body: React.ReactNode;
 }) {
+  const chain = useChain();
   const tabs: [Tab, string][] = [
     ['trades', 'Trades'],
-    ...(CHAIN.readOnly
+    ...(chain.readOnly
       ? []
       : ([
           ['calls', callsCount ? `Calls ${callsCount}` : 'Calls'],

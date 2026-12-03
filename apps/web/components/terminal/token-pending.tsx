@@ -1,12 +1,13 @@
 'use client';
 
 import { useRouter } from 'next/navigation';
+import { useChain } from '@/lib/chain-context';
 import { useEffect, useMemo, useState } from 'react';
 import { ArrowSquareOut } from '@phosphor-icons/react';
 import { API_URL, type TokenDetail } from '@/lib/api';
 import { feed } from '@/lib/feed/client';
 import { useFeedStatus } from '@/lib/feed/react';
-import { EXPLORER, short } from '@/lib/format';
+import { short } from '@/lib/format';
 import { TokenAvatar } from './bits';
 import { HydratingPill, isHydrating } from './chart';
 import { TokenView } from './token-view';
@@ -58,6 +59,7 @@ export function TokenPending({
   /** The API's 202 state when the page was rendered ('hydrating' | 'busy'), or null after a 404. */
   fetching?: string | null;
 }) {
+  const { explorer } = useChain();
   const router = useRouter();
   const status = useFeedStatus();
   const [hydration, setHydration] = useState<Hydration | null>(fetching === 'busy' ? { state: 'busy', source: 'chain' } : null);
@@ -169,7 +171,7 @@ export function TokenPending({
           </>
         )}
         <a
-          href={`${EXPLORER}/token/${address}`}
+          href={`${explorer}/token/${address}`}
           target="_blank"
           rel="noreferrer"
           className="mt-5 inline-flex items-center gap-1 text-xs text-muted hover:text-ink"

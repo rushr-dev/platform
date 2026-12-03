@@ -25,7 +25,7 @@ import {
   type SwapSimulation,
   type TokenSafety,
 } from '@rushr/trade';
-import { API_URL } from '@/lib/api';
+import { HOME_API_URL } from '@/lib/api';
 import { short } from '@/lib/format';
 import { requestAccount, useInjectedWallets, type InjectedWallet } from './wallet';
 import { TradeBox } from './trade-box';
@@ -96,7 +96,7 @@ export function SwapPanel({ initialToken }: { initialToken: string }) {
     setToken(null);
     if (!tokenAddress) return;
     let cancelled = false;
-    fetch(`${API_URL}/tokens/${tokenAddress}`)
+    fetch(`${HOME_API_URL}/tokens/${tokenAddress}`)
       .then((r) => (r.ok ? (r.json() as Promise<TokenInfo>) : null))
       .then((t: TokenInfo | null | undefined) => !cancelled && setToken(t ?? { symbol: short(tokenAddress), name: '', decimals: 18 }))
       .catch(() => !cancelled && setToken({ symbol: short(tokenAddress), name: '', decimals: 18 }));
@@ -129,7 +129,7 @@ export function SwapPanel({ initialToken }: { initialToken: string }) {
     setVenueNote(null);
     try {
       // Pool keys from the indexer (incl. hooked v4 pools); null until the endpoint is deployed.
-      const apiPools = await fetchApiPools(tokenAddress, { apiUrl: API_URL });
+      const apiPools = await fetchApiPools(tokenAddress, { apiUrl: HOME_API_URL });
       if (apiPools) setVenueNote(unroutableNote(hintsFromApiPools(apiPools, quoteAsset)));
       const r = await findBestRoute(
         client,

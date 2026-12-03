@@ -21,8 +21,10 @@ import {
   Sparkle,
   X,
 } from '@phosphor-icons/react';
-import { API_URL, type Column, type TokenCard, type TrendCard } from '@/lib/api';
-import { CHAIN } from '@/lib/chain';
+import { API_URL, type Column, type DevActivity, type TokenCard, type TrendCard } from '@/lib/api';
+import { CHAIN, type WebChain } from '@/lib/chain';
+import { useChain } from '@/lib/chain-context';
+import { ChainMenu } from './chain-menu';
 import { age, compact, LAUNCHPAD_LABEL, LAUNCHPAD_LOGO, pct, quoteLabel, short, usd } from '@/lib/format';
 import { useTopic, useTopicDeltas } from '@/lib/feed/react';
 import { trenchesColumnSpec, trenchesSpec, type TrenchesState } from '@/lib/feed/topics';
@@ -99,12 +101,12 @@ const ALL_LEFT_TABS: { id: LeftTab; title: string; icon: typeof Plant }[] = [
   { id: 'new', title: 'New', icon: Sparkle },
 ];
 /** Calls need members, which read-only chains (Elysium for now) don't have yet. */
-const LEFT_TABS = CHAIN.readOnly ? ALL_LEFT_TABS.filter((t) => t.id !== 'calls') : ALL_LEFT_TABS;
+const leftTabsOf = (c: WebChain) => (c.readOnly ? ALL_LEFT_TABS.filter((t) => t.id !== 'calls') : ALL_LEFT_TABS);
 const LEFT_KEY = 'rushr.trenches.left';
 /** Phone tabs: one scrollable row with the left column's tabs, then the other two columns. */
 type MobileTab = LeftTab | 'almost' | 'migrated';
-const MOBILE_TABS: { id: MobileTab; title: string }[] = [
-  ...LEFT_TABS.map((t) => ({ id: t.id as MobileTab, title: t.title })),
+const mobileTabsOf = (c: WebChain): { id: MobileTab; title: string }[] => [
+  ...leftTabsOf(c).map((t) => ({ id: t.id as MobileTab, title: t.title })),
   { id: 'almost', title: 'Almost' },
   { id: 'migrated', title: 'Migrated' },
 ];
@@ -128,8 +130,8 @@ interface Filters {
   keyword: string;
 }
 /** Launchpads offered as filter checkboxes, in this order. */
-/** Launchpads offered per chain (lib/chain.ts). */
-const FILTER_LAUNCHPADS: readonly string[] = CHAIN.slug === 'elysium' ? ['montra', 'uniswap-v4'] : ['uniswap-v4', 'pons', 'pons-v3', 'qhooks'];
+/** Launchpads offered on this page's chain (lib/chain.ts). Saved filters are read in the browser only. */
+const FILTER_LAUNCHPADS = CHAIN.launchpads;
 const NO_FILTERS: Filters = {
   minMcap: 0, maxMcap: 0, minVolume: 0, minHolders: 0, maxAgeMin: 0, maxTop10: 0, maxDev: 0,
   hideHighRisk: false, hideCopycat: false, hasSocial: false, launchpads: [], keyword: '',
@@ -208,11 +210,12 @@ export function Trenches({
   const [now, setNow] = useState(serverNow);
   const [filters, setFilters] = useState<Record<Column, Filters>>({ new: NO_FILTERS, almost: NO_FILTERS, migrated: NO_FILTERS });
   const [paused, setPaused] = useState<Partial<Record<Column, string[]>>>({});
-  const [leftTab, setLeftTabState] = useState<LeftTab>(LEFT_TABS[0]!.id);
+  const chain = useChain();
+  const [leftTab, setLeftTabState] = useState<LeftTab>(leftTabsOf(chain)[0]!.id);
   useEffect(() => {
     try {
       const saved = localStorage.getItem(LEFT_KEY) as LeftTab | null;
-      if (saved && LEFT_TABS.some((t) => t.id === saved)) setLeftTabState(saved);
+      if (saved && leftTabsOf(CHAIN).some((t) => t.id === saved)) setLeftTabState(saved);
     } catch {
       // storage unavailable
     }
@@ -356,7 +359,7 @@ export function Trenches({
       <RushBanner />
       {/* Mobile: one column at a time */}
       <div className="flex gap-1 overflow-x-auto px-2 pb-2 [scrollbar-width:none] md:hidden">
-        {MOBILE_TABS.map((m) => (
+        {mobileTabsOf(chain).map((m) => (
           <button
             key={m.id}
             type="button"
@@ -447,12 +450,13 @@ function Toolbar({
   onQuick: (v: number) => void;
 }) {
   // Local text so partial input ("12.") can be typed; valid amounts are saved as they're entered.
+  const chain = useChain();
   const [quickText, setQuickText] = useState(String(quick));
   useEffect(() => setQuickText(String(quick)), [quick]);
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2.5">
       <h1 className="text-lg font-semibold tracking-[-0.03em]">Trenches</h1>
-      <span className="rounded-md bg-white/[0.06] px-2 py-0.5 text-xs text-muted">{CHAIN.name}</span>
+      <ChainMenu />
       {/* Hidden with the risk labels: spam clones and plain pools stay filtered out by default. */}
       {SHOW_RISK && (
         <>
@@ -472,7 +476,7 @@ function Toolbar({
       </label>
         </>
       )}
-      {!CHAIN.readOnly && (
+      {!chain.readOnly && (
       <div
         className="ml-auto flex items-center gap-1.5 rounded-xl border border-white/[0.06] bg-surface py-1 pl-3 pr-1 text-xs"
         title="The first Buy amount on every card, in US dollars (converted to ETH at the live price)"
@@ -644,6 +648,7 @@ function ColumnPanel({
 }
 
 function FilterBar({ value, onChange }: { value: Filters; onChange: (f: Filters) => void }) {
+  const chain = useChain();
   const toggle = (k: 'hideHighRisk' | 'hideCopycat' | 'hasSocial', label: string) => (
     <label className="flex items-center gap-2 text-xs">
       <input type="checkbox" checked={value[k]} onChange={(e) => onChange({ ...value, [k]: e.target.checked })} className="accent-[var(--color-brand)]" />
@@ -674,7 +679,7 @@ function FilterBar({ value, onChange }: { value: Filters; onChange: (f: Filters)
       <fieldset className="col-span-2 flex flex-col gap-1 lg:col-span-4">
         <legend className="mb-1 text-[10px] uppercase tracking-wider text-muted">Launchpad</legend>
         <div className="flex flex-wrap gap-1.5">
-          {FILTER_LAUNCHPADS.map((l) => {
+          {chain.launchpads.map((l) => {
             const on = value.launchpads.includes(l);
             return (
               <label
@@ -762,6 +767,32 @@ function Pill({ icon: Icon, value, bad, title, digits = 0 }: { icon: typeof Crow
   );
 }
 
+/**
+ * The creator's latest move in its own token: bought (green), sold (red) or sent tokens to another wallet
+ * (amber, often before a sell from that wallet). Amounts are life totals, % of supply.
+ */
+function DevMovePill({ a, serverNow }: { a: DevActivity; serverNow: number }) {
+  const now = useNow(serverNow);
+  const [label, amount, tone] =
+    a.last === 'buy'
+      ? ['Dev bought', a.boughtPct, 'border-go/30 text-go']
+      : a.last === 'sell'
+        ? ['Dev sold', a.soldPct, 'border-risk-high/30 text-risk-high']
+        : ['Dev sent out', a.outPct, 'border-risk-medium/30 text-risk-medium'];
+  const text = a.last === 'sell' && a.soldAll ? 'Dev sold all' : `${label} ${amount < 0.1 ? '<0.1%' : pct(amount, amount < 10 ? 1 : 0)}`;
+  const totals = [a.boughtPct > 0 && `bought ${pct(a.boughtPct, 1)}`, a.soldPct > 0 && `sold ${pct(a.soldPct, 1)}`, a.outPct > 0 && `sent out ${pct(a.outPct, 1)}`]
+    .filter(Boolean)
+    .join(', ');
+  return (
+    <span
+      title={`Dev's last move ${age(a.at * 1000, now)} ago. Totals, % of supply: ${totals || 'under 0.1%'}`}
+      className={`inline-flex shrink-0 items-center rounded-md border px-1.5 py-px font-sans font-medium ${tone}`}
+    >
+      {text}
+    </span>
+  );
+}
+
 const Dot = () => <span className="text-muted/40">·</span>;
 
 const Row = memo(function Row({
@@ -784,6 +815,7 @@ const Row = memo(function Row({
   /** An extra line under the stats (Trending's hour numbers). */
   note?: React.ReactNode;
 }) {
+  const chain = useChain();
   const created = ts(t.created_at);
   const ref = useRef<HTMLLIElement>(null);
   useEffect(() => {
@@ -799,8 +831,9 @@ const Row = memo(function Row({
   }, [mcap]);
   const tax = taxOf(t);
   // Known quotes by symbol; ETH is the default and an unknown quote address stays hidden.
-  const quoteText = t.quote_symbol ?? quoteLabel(t.quote);
-  const quote = quoteText.startsWith('0x') || quoteText === 'ETH' || quoteText === 'WETH' ? null : quoteText;
+  const quoteText = t.quote_symbol ?? quoteLabel(t.quote, chain);
+  // The native coin (ETH, HYPE) and its wrapped token are the default quote: no chip for those.
+  const quote = quoteText.startsWith('0x') || quoteText === chain.nativeSymbol || quoteText === `W${chain.nativeSymbol}` ? null : quoteText;
   const buys = t.buys_24h ?? null;
   const sells = t.sells_24h ?? null;
   const split = buys != null || sells != null;
@@ -912,6 +945,7 @@ const Row = memo(function Row({
           <span className="flex min-w-0 items-center gap-1 overflow-hidden">
             <Pill icon={Crown} value={t.top10_pct} bad={30} title="Top 10 holders" />
             <Pill icon={ChefHat} value={t.dev_pct} bad={10} title="Dev holds" />
+            {t.dev_activity && <DevMovePill a={t.dev_activity} serverNow={serverNow} />}
             <Pill icon={Crosshair} value={t.snipers_pct} bad={20} title="Snipers bought" />
             <Pill icon={Detective} value={t.insiders_pct} bad={20} title="Insiders hold" />
             <Pill icon={Package} value={t.bundled_pct} bad={20} title="Launch bundle" />
@@ -922,7 +956,7 @@ const Row = memo(function Row({
             )}
           </span>
           <span className="relative z-10 ml-auto flex shrink-0 items-center gap-1">
-            {CHAIN.readOnly ? null : tradingAvailable() ? (
+            {chain.readOnly ? null : tradingAvailable() ? (
               <>
                 <QuickBuyButton token={tradeToken} amountUsd={quick} variant="subtle" />
                 <QuickBuyButton token={tradeToken} amountUsd={quick2} variant="subtle" />
@@ -950,9 +984,10 @@ const Row = memo(function Row({
 /* ------------------------------------------------------------------ left column tabs */
 
 function LeftTabs({ value, onChange }: { value: LeftTab; onChange: (t: LeftTab) => void }) {
+  const chain = useChain();
   return (
     <div role="tablist" aria-label="Left column" className="hidden gap-1 border-b border-white/[0.05] px-2 pt-2 md:flex">
-      {LEFT_TABS.map((t) => {
+      {leftTabsOf(chain).map((t) => {
         const on = value === t.id;
         const Icon = t.icon;
         return (

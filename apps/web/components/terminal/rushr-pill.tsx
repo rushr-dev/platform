@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
-import { API_URL, type TokenCard } from '@/lib/api';
+import { HOME_API_URL, type TokenCard } from '@/lib/api';
 import { usd } from '@/lib/format';
 import { TokenAvatar } from './bits';
 
@@ -19,7 +19,7 @@ export function RushrPill() {
   useEffect(() => {
     let live = true;
     const load = () =>
-      fetch(`${API_URL}/tokens/${RUSHR_TOKEN}`)
+      fetch(`${HOME_API_URL}/tokens/${RUSHR_TOKEN}`)
         .then((r) => (r.ok ? (r.json() as Promise<TokenCard>) : null))
         .then((d) => live && d && setT(d))
         .catch(() => undefined);

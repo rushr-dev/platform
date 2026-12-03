@@ -56,8 +56,9 @@ export function GeneratedAvatar({
   // Unique per instance: a shared id breaks when the first copy sits in a display:none subtree.
   const id = `ga${useId().replace(/[^a-zA-Z0-9]/g, '')}`;
   const rad = (angle * Math.PI) / 180;
-  const x = Math.cos(rad) * 0.5;
-  const y = Math.sin(rad) * 0.5;
+  // Rounded: the server and the browser can differ in the last digit of cos/sin, which breaks hydration.
+  const x = Math.round(Math.cos(rad) * 5000) / 10000;
+  const y = Math.round(Math.sin(rad) * 5000) / 10000;
   return (
     <svg viewBox="0 0 40 40" width={size} height={size} aria-hidden className="block">
       <defs>

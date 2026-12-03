@@ -2,7 +2,7 @@ import type { Metadata, Viewport } from 'next';
 import { Suspense } from 'react';
 import { Closing, Floor, FloorFallback, FloorHead, Footer, Hero, Nav } from '@/components/landing/sections';
 import { Agents, Leaderboard, Social } from '@/components/landing/social';
-import { API_URL, getColumn, getTrades, type TokenCard } from '@/lib/api';
+import { HOME_API_URL, getColumn, getTrades, type TokenCard } from '@/lib/api';
 import { getDexTokens, type DexToken } from '@/lib/dexscreener';
 import { getLandingData } from '@/lib/landing';
 import { Numbers, NumbersFallback } from '@/components/landing/numbers';
@@ -55,7 +55,7 @@ const withVerdictFirst = (ts: TokenCard[]) => [...ts.filter((t) => t.risk), ...t
 /** Same-ticker clones of a token, as flagged by our safety checks. */
 async function getClones(symbol: string, original: string): Promise<TokenCard[]> {
   try {
-    const res = await fetch(`${API_URL}/search?q=${symbol}`, { next: { revalidate: 300 } });
+    const res = await fetch(`${HOME_API_URL}/search?q=${symbol}`, { next: { revalidate: 300 } });
     if (!res.ok) return [];
     const { tokens } = (await res.json()) as { tokens: TokenCard[] };
     return tokens

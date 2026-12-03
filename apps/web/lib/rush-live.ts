@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { API_URL } from './api';
+import { HOME_API_URL } from './api';
 
 export interface RushLive {
   name: string;
@@ -13,7 +13,7 @@ let cached: Promise<RushLive | null> | null = null;
 
 /** Reads GET /v1/events/rush once per page load: the event while it is live, else null. */
 function load(): Promise<RushLive | null> {
-  cached ??= fetch(`${API_URL}/v1/events/rush`)
+  cached ??= fetch(`${HOME_API_URL}/v1/events/rush`)
     .then((r) => (r.ok ? (r.json() as Promise<{ event?: Record<string, unknown> } & Record<string, unknown>>) : null))
     .then((j) => {
       const e = (j?.event ?? j) as { status?: string; endsAt?: string; name?: string; prizes?: Record<string, unknown> } | null;

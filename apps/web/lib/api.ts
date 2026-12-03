@@ -1,8 +1,25 @@
 /** Server-side reads from the Rushr indexer API. Every call degrades to null so pages still render. */
+import { CHAIN, HOME_CHAIN } from './chain';
 
-export const API_URL = process.env.NEXT_PUBLIC_API_URL ?? 'https://api.rushr.trade';
+/**
+ * The API of the chain this page shows (lib/chain.ts): market data. In the browser that's the visitor's chain;
+ * on the server it's the home chain, so server reads of market data take the request's API as `base`.
+ */
+export const API_URL = CHAIN.apiUrl;
+/** Robinhood Chain's API: members, wallets, trading, cashback, $RUSHR and everything else that isn't per chain. */
+export const HOME_API_URL = HOME_CHAIN.apiUrl;
 
 export type RiskLevel = 'low' | 'medium' | 'high' | 'unknown';
+
+export interface DevActivity {
+  last: 'buy' | 'sell' | 'out';
+  /** Unix seconds. */
+  at: number;
+  boughtPct: number;
+  soldPct: number;
+  outPct: number;
+  soldAll: boolean;
+}
 
 export interface TokenCard {
   address: string;
@@ -26,6 +43,11 @@ export interface TokenCard {
   airdropped: number | null;
   copycat: boolean | null;
   serial_launcher: boolean | null;
+  /**
+   * The creator's latest move in its own token (buy, sell or transfer out to another wallet), with life
+   * totals in % of supply. Null when the creator is unknown or never moved; absent before the indexer sends it.
+   */
+  dev_activity?: DevActivity | null;
   /** Airdrop-farm clone (plain pool, padded holder count). Hidden in the terminal by default. */
   spam?: boolean | null;
   image_url?: string | null;
@@ -108,9 +130,9 @@ export interface Stats {
 }
 
 /** Server reads give up after `timeoutMs` so a slow API never holds the page hostage. */
-async function get<T>(path: string, revalidate: number, timeoutMs = 6_000): Promise<T | null> {
+async function get<T>(path: string, revalidate: number, timeoutMs = 6_000, base = API_URL): Promise<T | null> {
   try {
-    const res = await fetch(`${API_URL}${path}`, { next: { revalidate }, signal: AbortSignal.timeout(timeoutMs) });
+    const res = await fetch(`${base}${path}`, { next: { revalidate }, signal: AbortSignal.timeout(timeoutMs) });
     if (!res.ok) return null;
     return (await res.json()) as T;
   } catch {
@@ -125,8 +147,9 @@ export type TrendCard = TokenCard & { trend?: { volume1h: number; trades1h: numb
 
 /** First screen of the trenches' left tabs, server-rendered so they show before the page's scripts boot. */
 export const getLatestCalls = async (limit = 12) =>
-  (await get<{ items?: import('./callouts').Callout[] }>(`/v1/feed?limit=${limit}`, 0, 3_000))?.items ?? [];
-export const getTrending = async (limit = 15) => ((await get<{ tokens?: TrendCard[] }>('/tokens/trending', 0, 3_000))?.tokens ?? []).slice(0, limit);
+  (await get<{ items?: import('./callouts').Callout[] }>(`/v1/feed?limit=${limit}`, 0, 3_000, HOME_API_URL))?.items ?? [];
+export const getTrending = async (limit = 15, base = API_URL) =>
+  ((await get<{ tokens?: TrendCard[] }>('/tokens/trending', 0, 3_000, base))?.tokens ?? []).slice(0, limit);
 export const getToken = (address: string) => get<TokenCard>(`/tokens/${address}`, 60);
 
 export interface Trade {
@@ -142,13 +165,13 @@ export interface Trade {
   quote_amount?: string;
 }
 
-export const getColumn = async (column: 'new' | 'almost' | 'migrated', limit = 8, revalidate = 30, extra = '') =>
-  ((await get<{ tokens: (TokenCard | null)[] }>(`/tokens?column=${column}&limit=${limit}${extra}`, revalidate))?.tokens ?? []).filter(
+export const getColumn = async (column: 'new' | 'almost' | 'migrated', limit = 8, revalidate = 30, extra = '', base = API_URL) =>
+  ((await get<{ tokens: (TokenCard | null)[] }>(`/tokens?column=${column}&limit=${limit}${extra}`, revalidate, 6_000, base))?.tokens ?? []).filter(
     (t): t is TokenCard => t != null,
   );
 
-export const getTrades = async (address: string, limit = 200, revalidate = 60) =>
-  (await get<{ trades: Trade[] }>(`/tokens/${address}/trades?limit=${limit}`, revalidate))?.trades ?? [];
+export const getTrades = async (address: string, limit = 200, revalidate = 60, base = API_URL) =>
+  (await get<{ trades: Trade[] }>(`/tokens/${address}/trades?limit=${limit}`, revalidate, 6_000, base))?.trades ?? [];
 
 export type Column = 'new' | 'almost' | 'migrated';
 
@@ -163,9 +186,9 @@ export interface PendingToken {
  * Token page detail. 200 → the detail; 202 → pending (the API started fetching it from chain);
  * 404 or an error → null.
  */
-export async function getTokenDetail(address: string): Promise<TokenDetail | PendingToken | null> {
+export async function getTokenDetail(address: string, base = API_URL): Promise<TokenDetail | PendingToken | null> {
   try {
-    const res = await fetch(`${API_URL}/tokens/${address}`, { next: { revalidate: 0 }, signal: AbortSignal.timeout(6_000) });
+    const res = await fetch(`${base}/tokens/${address}`, { next: { revalidate: 0 }, signal: AbortSignal.timeout(6_000) });
     if (res.status === 202) {
       const body = (await res.json().catch(() => ({}))) as { state?: string };
       return { pending: true, address, state: body.state ?? 'hydrating' };
@@ -182,5 +205,5 @@ export async function getTokenDetail(address: string): Promise<TokenDetail | Pen
 
 export const isPending = (t: TokenDetail | PendingToken | null): t is PendingToken => !!t && 'pending' in t;
 
-export const getCandles = async (address: string, interval = '1m', hours = 24) =>
-  (await get<{ candles: Candle[] }>(`/tokens/${address}/candles?interval=${interval}&hours=${hours}`, 0))?.candles ?? [];
+export const getCandles = async (address: string, interval = '1m', hours = 24, base = API_URL) =>
+  (await get<{ candles: Candle[] }>(`/tokens/${address}/candles?interval=${interval}&hours=${hours}`, 0, 6_000, base))?.candles ?? [];

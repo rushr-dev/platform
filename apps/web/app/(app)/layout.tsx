@@ -4,6 +4,8 @@ import { WatchBar } from '@/components/terminal/watch-bar';
 import { PwaSetup } from '@/components/terminal/pwa';
 import { APP_URL, SITE_URL } from '@/lib/urls';
 import type { Metadata } from 'next';
+import { ChainProvider } from '@/lib/chain-context';
+import { chainFromCookies } from '@/lib/chain-server';
 import './terminal.css';
 
 /**
@@ -17,8 +19,10 @@ export const metadata: Metadata = {
   appleWebApp: { capable: true, title: 'Rushr', statusBarStyle: 'black' },
 };
 
-export default function AppLayout({ children }: { children: React.ReactNode }) {
+export default async function AppLayout({ children }: { children: React.ReactNode }) {
+  const chain = await chainFromCookies();
   return (
+    <ChainProvider slug={chain.slug}>
     <div className="terminal-ui flex h-dvh flex-col overflow-hidden">
       <TopBar />
       <PwaSetup />
@@ -27,5 +31,6 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       <MobileNav />
       <AuthRoot />
     </div>
+    </ChainProvider>
   );
 }

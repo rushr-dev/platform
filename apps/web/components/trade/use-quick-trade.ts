@@ -34,7 +34,7 @@ import {
   type TokenSafety,
   type WalletCall,
 } from '@rushr/trade';
-import { API_URL } from '@/lib/api';
+import { HOME_API_URL } from '@/lib/api';
 import { auth, useAuth } from '@/lib/auth';
 import { publicClient } from '@/lib/balances';
 import { useSettings, type TradeSettings } from '@/lib/settings';
@@ -172,7 +172,7 @@ export async function recordTrade(txHash: Hex, extra: { feeTxHash?: Hex; curveTx
     const token = await auth.getAccessToken();
     if (!token) return;
     for (let attempt = 0; attempt < 2; attempt++) {
-      const res = await fetch(`${API_URL}/v1/trades`, {
+      const res = await fetch(`${HOME_API_URL}/v1/trades`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
         // `feeTxHash`: the follow-up fee transfer of a curve trade (same endpoint, same trade). Pair trades:
@@ -233,7 +233,7 @@ function poolsFor(token: TradeToken, trader: Address): Promise<PoolSet> {
   const hit = poolCache.get(k);
   if (hit && Date.now() - hit.at < POOLS_TTL_MS) return hit.pools;
   const pools = (async () => {
-    const apiPools = await fetchApiPools(token.address, { apiUrl: API_URL });
+    const apiPools = await fetchApiPools(token.address, { apiUrl: HOME_API_URL });
     const pools = await discoverPools(chainClient(), token.address, {
       mainPool: token.mainPool ?? null,
       createdBlock: token.createdBlock ? BigInt(token.createdBlock) : undefined,
@@ -251,7 +251,7 @@ function dropPools(token: Address) {
   poolCache.delete(token.toLowerCase());
 }
 
-const pairApiPools = (t: Address) => fetchApiPools(t, { apiUrl: API_URL });
+const pairApiPools = (t: Address) => fetchApiPools(t, { apiUrl: HOME_API_URL });
 
 /** Pair token left in the wallet by a pair trade that stopped between its two legs. */
 export interface PairHeld {

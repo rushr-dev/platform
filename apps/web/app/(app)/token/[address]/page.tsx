@@ -6,13 +6,14 @@ import { TokenPending } from '@/components/terminal/token-pending';
 import { TokenView } from '@/components/terminal/token-view';
 import { getCandles, getTokenDetail, getTrades, isPending } from '@/lib/api';
 import { fromApi, TRADE_LIMIT } from '@/lib/trades';
+import { chainFromCookies } from '@/lib/chain-server';
 
 export const dynamic = 'force-dynamic';
 
 type Props = { params: Promise<{ address: string }>; searchParams: Promise<{ pnl?: string }> };
 
 /** One detail read per request, shared by the metadata and the page. */
-const detailOf = cache((address: string) => getTokenDetail(address));
+const detailOf = cache(async (address: string) => getTokenDetail(address, (await chainFromCookies()).apiUrl));
 
 export async function generateMetadata({ params, searchParams }: Props): Promise<Metadata> {
   const address = (await params).address.toLowerCase();
@@ -22,7 +23,7 @@ export async function generateMetadata({ params, searchParams }: Props): Promise
   // `?pnl=<handle>` on a shared link previews as that member's PnL card for this token.
   const who = (await searchParams).pnl?.toLowerCase();
   const card = who && /^[a-z0-9_]{3,20}$/.test(who) ? { url: `/card/position/${who}/${address}`, alt: `@${who}'s $${t.symbol} PnL on Rushr` } : undefined;
-  return appShare(`$${t.symbol}`, `/token/${address}`, `$${t.symbol} (${t.name}) on Robinhood Chain: live chart, safety check and calls on Rushr.`, {}, card);
+  return appShare(`$${t.symbol}`, `/token/${address}`, `$${t.symbol} (${t.name}) on ${(await chainFromCookies()).name}: live chart, safety check and calls on Rushr.`, {}, card);
 }
 
 export default async function TokenPage({ params }: Props) {
@@ -30,9 +31,10 @@ export default async function TokenPage({ params }: Props) {
   if (!/^0x[0-9a-f]{40}$/.test(address)) notFound();
   // Start every read at once. Only the header data is awaited; trades and candles stream to the
   // browser as promises and fill in after the page is on screen.
+  const api = (await chainFromCookies()).apiUrl;
   const detailP = detailOf(address);
-  const candlesP = getCandles(address, '1m', 24);
-  const rawTradesP = getTrades(address, TRADE_LIMIT, 0);
+  const candlesP = getCandles(address, '1m', 24, api);
+  const rawTradesP = getTrades(address, TRADE_LIMIT, 0, api);
   const detail = await detailP;
   // Not in the index yet (202: the API is fetching it from chain; 404: maybe not a token): a shell
   // that follows the feed until the token arrives, or says it isn't tracked.

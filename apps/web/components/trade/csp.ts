@@ -13,9 +13,10 @@
  * - Images: same origin (token icons and X avatars go through /api/img), data/blob, Privy, WalletConnect.
  * Based on Privy's CSP guidance (docs.privy.io/security/implementation-guide/content-security-policy).
  */
-export function buildCsp(opts: { nonce: string; dev?: boolean; apiUrl?: string }): string {
-  const api = (opts.apiUrl ?? 'https://api.rushr.trade').replace(/\/+$/, '');
-  const ws = api.replace(/^http/, 'ws');
+export function buildCsp(opts: { nonce: string; dev?: boolean; apiUrls?: string[] }): string {
+  // Every chain's indexer API (lib/chain.ts), over https and its live feed's wss.
+  const apis = (opts.apiUrls ?? ['https://api.rushr.trade']).map((u) => u.replace(/\/+$/, ''));
+  const apiSources = apis.flatMap((api) => [api, api.replace(/^http/, 'ws')]);
   const directives: Record<string, string[]> = {
     'default-src': ["'self'"],
     'script-src': ["'self'", `'nonce-${opts.nonce}'`, 'https://challenges.cloudflare.com', 'https://static.cloudflareinsights.com', ...(opts.dev ? ["'unsafe-eval'"] : [])],
@@ -31,8 +32,7 @@ export function buildCsp(opts: { nonce: string; dev?: boolean; apiUrl?: string }
     'frame-src': ['https://auth.privy.io', 'https://verify.walletconnect.com', 'https://verify.walletconnect.org', 'https://challenges.cloudflare.com', 'https://iframe.bubblemaps.io'],
     'connect-src': [
       "'self'",
-      api,
-      ws,
+      ...apiSources,
       'https://api.dexscreener.com',
       'https://auth.privy.io',
       'https://*.rpc.privy.systems',

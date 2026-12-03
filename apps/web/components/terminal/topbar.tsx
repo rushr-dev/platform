@@ -12,7 +12,6 @@ import { AccountMenu } from './auth/account-menu';
 import { FeedbackButton } from './feedback';
 import { RushrPill } from './rushr-pill';
 import { useRushLive } from '@/lib/rush-live';
-import { CHAIN, CHAINS } from '@/lib/chain';
 
 /** `phone: false`: left out of the phone tab bar (five tabs fit a phone; the leaderboard is linked from Rush). */
 const ALL_NAV: { href: string; label: string; phone?: boolean }[] = [
@@ -25,29 +24,7 @@ const ALL_NAV: { href: string; label: string; phone?: boolean }[] = [
   // Rush the Trenches (the Season 0 trading event): its rules and live standings.
   { href: '/rush', label: 'Rush' },
 ];
-/** A read-only chain (Elysium for now) has market data only: no stocks, feed, agents, leaderboard or Rush there yet. */
-const NAV = CHAIN.readOnly ? ALL_NAV.filter((n) => n.href === '/trenches') : ALL_NAV;
-
-/** Robinhood | Elysium: each chain's terminal is its own site (lib/chain.ts); this links between them. */
-function ChainSwitch() {
-  return (
-    <div className="flex items-center rounded-lg border border-white/[0.08] p-0.5 text-xs" role="navigation" aria-label="Chain">
-      {Object.values(CHAINS).map((c) => {
-        const on = c.slug === CHAIN.slug;
-        return (
-          <a
-            key={c.slug}
-            href={on ? '/trenches' : `${c.appUrl}/trenches`}
-            aria-current={on ? 'page' : undefined}
-            className={`rounded-md px-2 py-1 transition ${on ? 'bg-white/[0.08] text-ink' : 'text-muted hover:text-ink'}`}
-          >
-            {c.slug === 'robinhood' ? 'Robinhood' : c.name}
-          </a>
-        );
-      })}
-    </div>
-  );
-}
+const NAV = ALL_NAV;
 
 /** A small green dot on the Rush tab while the event is live. */
 function LiveDot({ className = '' }: { className?: string }) {
@@ -86,14 +63,9 @@ export function TopBar() {
       </nav>
       <Search />
       <div className="ml-auto flex items-center gap-1.5 sm:gap-2">
-        <ChainSwitch />
-        {!CHAIN.readOnly && (
-          <>
-            <RushrPill />
-            <FeedbackButton />
-            <AccountMenu />
-          </>
-        )}
+        <RushrPill />
+        <FeedbackButton />
+        <AccountMenu />
       </div>
     </header>
   );

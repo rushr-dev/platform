@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { API_URL } from '@/lib/api';
+import { HOME_API_URL } from '@/lib/api';
 import { X_URL } from './ui';
 
 interface Beta {
@@ -23,7 +23,7 @@ export function BetaSeats({ className = '' }: { className?: string }) {
     let alive = true;
     const load = async () => {
       try {
-        const r = await fetch(`${API_URL}/v1/beta`);
+        const r = await fetch(`${HOME_API_URL}/v1/beta`);
         if (!r.ok) {
           await r.body?.cancel();
           return;

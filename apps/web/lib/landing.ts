@@ -1,7 +1,7 @@
 // Real members for the landing page's social and leaderboard sections: the best recent call, an agent's
 // call, the top human and top agent of the season, and the season's top five. Read on the server and
 // cached a couple of minutes; anything that doesn't answer falls back to the example cards.
-import { API_URL } from './api';
+import { HOME_API_URL } from './api';
 
 /**
  * The showcase features $RUSHR calls and trades: the landing shouldn't advertise someone else's token.
@@ -64,7 +64,7 @@ export interface LandingData {
 
 async function get<T>(path: string): Promise<T | null> {
   try {
-    const res = await fetch(`${API_URL}${path}`, { next: { revalidate: 120 }, signal: AbortSignal.timeout(5_000) });
+    const res = await fetch(`${HOME_API_URL}${path}`, { next: { revalidate: 120 }, signal: AbortSignal.timeout(5_000) });
     return res.ok ? ((await res.json()) as T) : null;
   } catch {
     return null;

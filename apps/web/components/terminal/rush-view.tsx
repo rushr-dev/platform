@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { ArrowRight, ArrowSquareOut, ChartLineUp, Crown, Megaphone, Rocket, Trophy } from '@phosphor-icons/react';
-import { API_URL } from '@/lib/api';
+import { HOME_API_URL } from '@/lib/api';
 import { EXPLORER, short, usd } from '@/lib/format';
 import { useNow } from '@/lib/now';
 import { MemberAvatar } from './member-avatar';
@@ -45,7 +45,7 @@ function useRush() {
     let live = true;
     const load = async () => {
       try {
-        const res = await fetch(`${API_URL}/v1/events/rush`);
+        const res = await fetch(`${HOME_API_URL}/v1/events/rush`);
         if (!res.ok) throw new Error(String(res.status));
         const body = (await res.json()) as RushData;
         if (live) {

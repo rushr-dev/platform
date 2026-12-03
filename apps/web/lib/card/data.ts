@@ -1,10 +1,10 @@
 // What the share cards read: the member by handle, then their position or PnL from the public API.
-import { API_URL } from '@/lib/api';
+import { HOME_API_URL } from '@/lib/api';
 import type { CardMember } from './render';
 
 const get = async <T,>(path: string): Promise<T | null> => {
   try {
-    const res = await fetch(`${API_URL}${path}`, { signal: AbortSignal.timeout(6_000) });
+    const res = await fetch(`${HOME_API_URL}${path}`, { signal: AbortSignal.timeout(6_000) });
     return res.ok ? ((await res.json()) as T) : null;
   } catch {
     return null;

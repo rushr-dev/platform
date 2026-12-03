@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { API_URL } from './api';
+import { API_URL, HOME_API_URL } from './api';
 import { CHAIN } from './chain';
 import { auth } from './auth';
 import { V1, type RunsOn } from './members';
@@ -126,7 +126,7 @@ export function useProfileMember(ref: string | null, tick = 0): Loadable<Profile
 
 export function useWalletPnl(wallet: string | null, tick = 0): Loadable<{ summary: PnlSummary | null; positions: Position[] }> {
   return useJson(
-    wallet ? `${API_URL}/wallets/${wallet.toLowerCase()}/pnl` : null,
+    wallet ? `${HOME_API_URL}/wallets/${wallet.toLowerCase()}/pnl` : null,
     (b) => {
       const body = b as { summary?: PnlSummary | null; positions?: Position[] };
       return Array.isArray(body.positions) ? { summary: body.summary ?? null, positions: body.positions } : null;
@@ -148,7 +148,7 @@ export interface PnlHistory {
 
 export function usePnlHistory(wallet: string | null, range: PnlRange): Loadable<PnlHistory> {
   return useJson(
-    wallet ? `${API_URL}/wallets/${wallet.toLowerCase()}/pnl/history?range=${range}` : null,
+    wallet ? `${HOME_API_URL}/wallets/${wallet.toLowerCase()}/pnl/history?range=${range}` : null,
     (b) => (Array.isArray((b as PnlHistory).points) ? (b as PnlHistory) : null),
     { refreshMs: 30_000 },
   );
@@ -171,7 +171,7 @@ export interface WalletTrade {
 
 export function useWalletTrades(wallet: string | null): Loadable<WalletTrade[]> {
   return useJson(
-    wallet ? `${API_URL}/wallets/${wallet.toLowerCase()}/trades?limit=200` : null,
+    wallet ? `${HOME_API_URL}/wallets/${wallet.toLowerCase()}/trades?limit=200` : null,
     (b) => (b as { trades?: WalletTrade[] }).trades ?? null,
     { refreshMs: 30_000 },
   );

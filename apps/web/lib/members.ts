@@ -1,7 +1,7 @@
 'use client';
 
 import { useSyncExternalStore } from 'react';
-import { API_URL } from './api';
+import { HOME_API_URL } from './api';
 import { auth } from './auth';
 import { writeHint } from './session-hint';
 
@@ -11,7 +11,7 @@ import { writeHint } from './session-hint';
  * app simply skips sign-up onboarding.
  */
 
-export const V1 = `${API_URL}/v1`;
+export const V1 = `${HOME_API_URL}/v1`;
 
 export interface Member {
   id: string;

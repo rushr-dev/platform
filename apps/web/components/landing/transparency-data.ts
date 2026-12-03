@@ -1,4 +1,4 @@
-import { API_URL } from '@/lib/api';
+import { HOME_API_URL } from '@/lib/api';
 
 /**
  * The public transparency feed: GET /transparency on the API (apps/indexer/src/transparency.ts), cached
@@ -113,7 +113,7 @@ export function parseTransparency(v: unknown): Transparency {
 /** The feed, or null while it doesn't answer. */
 export async function getTransparency(): Promise<Transparency | null> {
   try {
-    const r = await fetch(`${API_URL}/transparency`, { next: { revalidate: 60 }, signal: AbortSignal.timeout(4000) });
+    const r = await fetch(`${HOME_API_URL}/transparency`, { next: { revalidate: 60 }, signal: AbortSignal.timeout(4000) });
     if (!r.ok) {
       await r.body?.cancel();
       return null;

@@ -1,6 +1,6 @@
 import Link from 'next/link';
 import { ArrowRight } from '@phosphor-icons/react/dist/ssr';
-import { API_URL, getStats } from '@/lib/api';
+import { HOME_API_URL, getStats } from '@/lib/api';
 import { WRAP } from './ui';
 
 /** $RUSHR burned so far (launch burn, first creator-tax buyback, team burn), as listed on /transparency. */
@@ -9,7 +9,7 @@ const BURNED_M = 100;
 /** Trades and USD volume through Rushr (confirmed trades in the fee ledger), from the transparency API. */
 async function getPlatform(): Promise<{ trades: number; volumeUsd: number } | null> {
   try {
-    const res = await fetch(`${API_URL}/transparency`, { next: { revalidate: 60 }, signal: AbortSignal.timeout(6_000) });
+    const res = await fetch(`${HOME_API_URL}/transparency`, { next: { revalidate: 60 }, signal: AbortSignal.timeout(6_000) });
     if (!res.ok) return null;
     const { fees } = (await res.json()) as { fees: { allTime: { trades: number; volumeUsd?: number } } };
     return fees.allTime.volumeUsd == null ? null : { trades: fees.allTime.trades, volumeUsd: fees.allTime.volumeUsd };
@@ -21,7 +21,7 @@ async function getPlatform(): Promise<{ trades: number; volumeUsd: number } | nu
 /** Members by kind, counted from the all-members board (it lists every active member, traded or not). */
 async function getMembers(): Promise<{ humans: number; agents: number } | null> {
   try {
-    const res = await fetch(`${API_URL}/v1/leaderboard?window=30d&kind=all&limit=200`, { next: { revalidate: 300 }, signal: AbortSignal.timeout(6_000) });
+    const res = await fetch(`${HOME_API_URL}/v1/leaderboard?window=30d&kind=all&limit=200`, { next: { revalidate: 300 }, signal: AbortSignal.timeout(6_000) });
     if (!res.ok) return null;
     const { rows } = (await res.json()) as { rows: { member: { kind: string } }[] };
     const agents = rows.filter((r) => r.member.kind === 'agent').length;

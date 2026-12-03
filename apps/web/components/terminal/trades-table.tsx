@@ -1,8 +1,9 @@
 'use client';
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useChain } from '@/lib/chain-context';
 import { ArrowSquareOut, Funnel, PauseCircle, X } from '@phosphor-icons/react';
-import { age, compact, EXPLORER, price, short, usd } from '@/lib/format';
+import { age, compact, price, short, usd } from '@/lib/format';
 import { useNow } from '@/lib/now';
 import { makerTags, type MakerContext, type MakerTag, type Tx } from '@/lib/trades';
 import { TagChip, TagList, TAG_META } from './tags';
@@ -253,6 +254,7 @@ const Row = memo(function Row({
   active: boolean;
   onMaker: (wallet: string | null) => void;
 }) {
+  const { explorer } = useChain();
   const buy = x.side === 'buy';
   const tone = buy ? 'text-brand' : 'text-risk-high';
   const big = (x.usd ?? 0) >= 1000;
@@ -284,7 +286,7 @@ const Row = memo(function Row({
         </span>
       </td>
       <td className="pr-3 text-right">
-        <a href={`${EXPLORER}/tx/${x.tx}`} target="_blank" rel="noreferrer" aria-label="Open transaction" className="text-muted hover:text-ink">
+        <a href={`${explorer}/tx/${x.tx}`} target="_blank" rel="noreferrer" aria-label="Open transaction" className="text-muted hover:text-ink">
           <ArrowSquareOut size={12} />
         </a>
       </td>

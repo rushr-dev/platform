@@ -1,4 +1,4 @@
-import { CHAIN } from './chain';
+import { HOME_CHAIN, type WebChain } from './chain';
 /** Number and time formatting shared by the terminal. */
 
 export const nf = new Intl.NumberFormat('en-US');
@@ -97,10 +97,10 @@ export const usdSigned = (n: number | null | undefined) => (n == null ? '—' : 
 export const pctSigned = (n: number | null | undefined, digits = 1) =>
   n == null || !Number.isFinite(n) ? '—' : `${n >= 0 ? '+' : ''}${n.toFixed(digits)}%`;
 
-/** This build's chain explorer (lib/chain.ts). */
-export const EXPLORER = CHAIN.explorer;
-/** DexScreener page for a token, or null where DexScreener doesn't list this chain. */
-export const dexscreenerUrl = (token: string) => (CHAIN.dexscreener ? `https://dexscreener.com/${CHAIN.dexscreener}/${token}` : null);
+/** Robinhood Chain's explorer: wallets, trades, cashback. Market views use useChain().explorer instead. */
+export const EXPLORER = HOME_CHAIN.explorer;
+/** DexScreener page for a token, or null where DexScreener doesn't list the chain. */
+export const dexscreenerUrl = (token: string, c: WebChain = HOME_CHAIN) => (c.dexscreener ? `https://dexscreener.com/${c.dexscreener}/${token}` : null);
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 /**
@@ -113,8 +113,8 @@ export function dateUtc(iso: string | number): string {
 }
 export const dateTimeUtc = (iso: string | number) => `${new Date(iso).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
 
-/** Quote tokens of this build's chain (lib/chain.ts mirrors @rushr/core, keeping viem out of the client bundle). */
-export const quoteLabel = (q: string | null | undefined) => (q ? (CHAIN.quoteLabels[q.toLowerCase()] ?? short(q, 2, 2)) : CHAIN.nativeSymbol);
+/** A quote token's symbol on chain `c` (lib/chain.ts mirrors @rushr/core, keeping viem out of the client bundle). */
+export const quoteLabel = (q: string | null | undefined, c: WebChain = HOME_CHAIN) => (q ? (c.quoteLabels[q.toLowerCase()] ?? short(q, 2, 2)) : c.nativeSymbol);
 
 /** Counts: whole numbers under 1,000, then 1.2K / 3.4M. */
 export const countFmt = (n: number | null | undefined) => (n == null || !Number.isFinite(n) ? '—' : Math.abs(n) < 1000 ? String(Math.round(n)) : compact(n));

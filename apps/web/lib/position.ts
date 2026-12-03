@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { API_URL } from './api';
+import { HOME_API_URL } from './api';
 import type { Tx } from './trades';
 
 /**
@@ -152,7 +152,7 @@ export function usePosition({
         // storage unavailable
       }
     const ctl = new AbortController();
-    fetch(`${API_URL}/wallets/${w}/positions/${t}${tick ? `?r=${tick}` : ''}`, { signal: ctl.signal })
+    fetch(`${HOME_API_URL}/wallets/${w}/positions/${t}${tick ? `?r=${tick}` : ''}`, { signal: ctl.signal })
       .then(async (r) => {
         if (r.status === 404) return { position: null, trades: [] };
         if (!r.ok) throw new Error(String(r.status));
