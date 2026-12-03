@@ -1,4 +1,5 @@
 import { parseAbi, type Address, type Hex } from 'viem';
+import type { ChainConfig, Launchpad, LaunchpadId } from './config';
 
 /**
  * Robinhood Chain contract registry for the indexer.
@@ -140,21 +141,7 @@ export const TOPICS = {
   transferWithScaledUI: '0x37e7f0db430edc9dd31bc66f25f8449353aa0818f503b906747dd8f286cd3802',
 } as const satisfies Record<string, Hex>;
 
-export type LaunchpadId = 'doppler' | 'liftfun' | 'pons' | 'pons-v3' | 'vorta' | 'qhooks' | 'uniswap-v4' | 'uniswap-v3' | 'uniswap-v2';
-
-export interface Launchpad {
-  id: LaunchpadId;
-  name: string;
-  /** Contract users call to launch. */
-  launcher?: Address;
-  /** Uniswap v4 hook address on launched pools (identifies the launchpad from Initialize alone). */
-  hooks?: Address[];
-  /** Approx. launches per 12h when recorded (2026-11-11), for prioritising. */
-  launchesPer12h: number;
-  /** How trades are observed. */
-  trades: 'v4-swap' | 'pons-curve';
-  notes: string;
-}
+export type { Launchpad, LaunchpadId } from './config';
 
 export const LAUNCHPADS: Launchpad[] = [
   {
@@ -286,3 +273,37 @@ export function launchpadForHook(hook: Address): LaunchpadId | null {
   for (const lp of LAUNCHPADS) if (lp.hooks?.includes(h as Address)) return lp.id;
   return null;
 }
+
+/** Robinhood Chain as a ChainConfig. Built from the constants above, so existing imports keep working. */
+export const ROBINHOOD: ChainConfig = {
+  id: ROBINHOOD_CHAIN.id,
+  slug: 'robinhood',
+  name: ROBINHOOD_CHAIN.name,
+  nativeSymbol: ROBINHOOD_CHAIN.nativeSymbol,
+  nativeDecimals: 18,
+  publicRpc: ROBINHOOD_CHAIN.publicRpc,
+  explorer: ROBINHOOD_CHAIN.explorer,
+  blockTimeSeconds: ROBINHOOD_CHAIN.blockTimeSeconds,
+  confirmations: ROBINHOOD_CHAIN.confirmations,
+  wrappedNative: QUOTES.WETH,
+  stable: { address: QUOTES.USDG, symbol: 'USDG', decimals: 6 },
+  priceQuotes: PRICE_QUOTES,
+  nativeUsdReferencePools: ETH_USD_REFERENCE_POOLS,
+  uniswap: {
+    v4: {
+      poolManagers: [UNISWAP.v4.poolManager],
+      positionManager: UNISWAP.v4.positionManager,
+      universalRouter: UNISWAP.v4.universalRouter,
+      quoter: UNISWAP.v4.quoter,
+    },
+    v3Factories: [...UNISWAP.v3.factories],
+    v2Factories: [...UNISWAP.v2.factories],
+    permit2: UNISWAP.permit2,
+  },
+  pairFactories: PAIR_FACTORIES,
+  launchpads: LAUNCHPADS,
+  v4Platforms: V4_PLATFORMS,
+  infraAddresses: INFRA_ADDRESSES,
+  burnAddresses: BURN_ADDRESSES,
+  features: { stocks: true, trading: true, ponsTax: true, qhooks: true, liftfun: true, fomo: true, x402: true },
+};
