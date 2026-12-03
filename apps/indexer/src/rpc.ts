@@ -21,8 +21,10 @@ export interface TokenMetadata {
  * RPC calls made by this isolate since it started, per method (batch entries counted one by one). Shown in
  * /health (poller.rpcCalls) to watch what a chain costs: Alchemy bills per method, getLogs most of all.
  */
-export const RPC_CALLS: { since: number; byMethod: Record<string, number> } = { since: Date.now(), byMethod: {} };
+export const RPC_CALLS: { since: number; byMethod: Record<string, number> } = { since: 0, byMethod: {} };
 const count = (method: string, n = 1) => {
+  // Workers freeze the clock at module load (Date.now() is 0 there), so the window starts at the first call.
+  if (!RPC_CALLS.since) RPC_CALLS.since = Date.now();
   RPC_CALLS.byMethod[method] = (RPC_CALLS.byMethod[method] ?? 0) + n;
 };
 

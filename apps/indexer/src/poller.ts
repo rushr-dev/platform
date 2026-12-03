@@ -363,7 +363,7 @@ export class ChainPoller extends DurableObject<Env> {
         ...this.live,
         pairPools: this.env.LIVE_PAIRS === '1' ? this.pairSub.pools : null,
         socketBytes: this.meterStats(),
-        rpcCalls: { sinceMin: Math.round((Date.now() - RPC_CALLS.since) / 60_000), byMethod: RPC_CALLS.byMethod },
+        rpcCalls: { sinceMin: RPC_CALLS.since ? Math.round(((Date.now() - RPC_CALLS.since) / 60_000) * 10) / 10 : 0, byMethod: RPC_CALLS.byMethod },
       },
       last: this.last ?? null,
       attempt: (await this.ctx.storage.get('attempt')) ?? null,
