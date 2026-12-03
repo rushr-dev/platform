@@ -8,7 +8,7 @@ import { applyQHooks, applyQHooksMarkets, fetchQHooksLaunches, fetchQHooksMarket
 import { LAUNCHPADS } from '@rushr/core';
 import { cors } from 'hono/cors';
 import postgres from 'postgres';
-import { dbUrl, holderHistory, poolHistory, positionsJob, poller as pollerOf, type Env, type EnrichMessage } from './env';
+import { dbUrl, holderHistory, poolHistory, positionsJob, poller as pollerOf, type Env, type EnrichMessage, useChain } from './env';
 import { liftfunOn, refreshWalletPnl } from './data';
 import { checkGraduations, updateCurveProgress } from './curves';
 import { Rpc } from './rpc';
@@ -25,6 +25,7 @@ import { x402 } from './x402';
 import { PAUSED_REQUEUE_S, isPaused, readPause, writePause } from './pause';
 import { pendingSupply, pendingSupplyCount, refreshSupply } from './supply';
 import { reattributeSwaps } from './attribution';
+import { updateMontraProgress } from './montra';
 import { outlierTokens, repriceToken } from './reprice';
 import { Pipeline } from './pipeline';
 
@@ -40,6 +41,19 @@ import { applyLiftGraduations, liftGraduated, syncLiftProgress } from './liftfun
 const METADATA_RETRY_S = [10, 60, 300, 1800];
 
 const app = new Hono<{ Bindings: Env }>();
+// Every request runs on this deployment's chain (CHAIN_ID).
+app.use('*', async (c, next) => {
+  const chain = useChain(c.env);
+  // Features this chain doesn't have answer 404 instead of running Robinhood Chain logic (trading, cashback,
+  // x402 settlement, stocks, the treasury page). Read-only chains keep market data, tokens and the trenches.
+  const path = c.req.path;
+  const off =
+    (!chain.features.trading && /^\/(v1\/(trades?|me\/(trades|cashback|referrals))(\/|$)|transparency(\/|$))/.test(path)) ||
+    (!chain.features.x402 && /^\/(x402|\.well-known\/x402)(\/|$)/.test(path)) ||
+    (!chain.features.stocks && /^\/stocks(\/|$)/.test(path));
+  if (off) return c.json({ error: { code: 'not_on_this_chain', message: `Not available on ${chain.name}.` } }, 404);
+  await next();
+});
 app.use('*', cors());
 
 app.get('/health', async (c) => {
@@ -574,11 +588,13 @@ export default {
   fetch: app.fetch,
   // Cron keeps the poller alive in case its alarm chain ever stops.
   async scheduled(event, env) {
+    // Jobs for features this chain doesn't have (PONS, Rushr trading, QHooks...) are skipped below.
+    const chain = useChain(env);
     // Switched off (pause.ts): no poller wake-up and no jobs, RPC or not. They pick up again on resume.
     if (await isPaused(env)) return;
     await pollerOf(env).start();
     // Every 5 minutes: confirm PONS graduations near the threshold (events can be missed or new).
-    if (new Date(event.scheduledTime).getUTCMinutes() % 5 === 1) {
+    if (chain.features.ponsTax && new Date(event.scheduledTime).getUTCMinutes() % 5 === 1) {
       const sql = postgres(dbUrl(env), { max: 1, fetch_types: false, prepare: false });
       try {
         const done = await checkGraduations(sql, new Rpc(env.RPC_URL));
@@ -591,7 +607,7 @@ export default {
     }
     // lift.fun (only with LIFTFUN_ENABLED=1): bonding progress of traded tokens every 2 minutes; graduations every 10.
     const minute = new Date(event.scheduledTime).getUTCMinutes();
-    if (liftfunOn(env) && minute % 2 === 0) {
+    if (chain.features.liftfun && liftfunOn(env) && minute % 2 === 0) {
       const sql = postgres(dbUrl(env), { max: 1, fetch_types: false, prepare: false });
       try {
         const r = await syncLiftProgress(sql);
@@ -618,7 +634,7 @@ export default {
       }
     }
     // Every 2 minutes: trade-ledger rows whose confirmation job never ran (backstop for the queue).
-    if (new Date(event.scheduledTime).getUTCMinutes() % 2 === 0) {
+    if (chain.features.trading && new Date(event.scheduledTime).getUTCMinutes() % 2 === 0) {
       const sql = postgres(dbUrl(env), { max: 1, fetch_types: false, prepare: false });
       try {
         const swept = await sweepStuckTrades(sql, env);
@@ -665,6 +681,18 @@ export default {
         await sql.end({ timeout: 5 });
       }
     }
+    // Every minute on chains with Montra: bonding progress from the market cap in the native token (Montra has
+    // no curve contract to read; its hook graduates a pool at ~690 HYPE of market cap, see core chain/elysium.ts).
+    if (chain.launchpads.some((l) => l.id === 'montra')) {
+      const sql = postgres(dbUrl(env), { max: 1, fetch_types: false, prepare: false });
+      try {
+        await updateMontraProgress(sql);
+      } catch (err) {
+        console.error('montra progress failed', err);
+      } finally {
+        await sql.end({ timeout: 5 });
+      }
+    }
     // Every 2 minutes: Trending (last hour's volume per token, trending.ts).
     if (minute % 2 === 1) {
       const sql = postgres(dbUrl(env), { max: 1, fetch_types: false, prepare: false });
@@ -678,7 +706,7 @@ export default {
     }
     // X calls (xcalls.ts): every 30 minutes, search X for the top trending tokens (each at most every 30 minutes,
     // only new posts, stops at the daily cap). Featured tokens are skipped unless they trend.
-    if (xOn(env) && minute % 30 === 7) {
+    if (chain.features.trading && xOn(env) && minute % 30 === 7) {
       const sql = postgres(dbUrl(env), { max: 1, fetch_types: false, prepare: false });
       try {
         const { rows } = await readTrending(sql);
@@ -692,7 +720,7 @@ export default {
     }
     // X compliance (xcompliance.ts), hourly: finish the open job, or start the day's job (deleted, protected or
     // edited posts are removed or refreshed).
-    if (xOn(env) && minute === 37) {
+    if (chain.features.trading && xOn(env) && minute === 37) {
       const sql = postgres(dbUrl(env), { max: 1, fetch_types: false, prepare: false });
       try {
         const r = await complianceTick(sql, env);
@@ -706,7 +734,7 @@ export default {
     }
     // FOMO theses and big trades (fomo.ts), every FOMO_POLL_MINUTES (default 2) when FOMOAPI_KEY is set.
     const fomoEvery = Math.max(1, Number(env.FOMO_POLL_MINUTES) || 2);
-    if (env.FOMOAPI_KEY && minute % fomoEvery === 0) {
+    if (chain.features.fomo && env.FOMOAPI_KEY && minute % fomoEvery === 0) {
       const sql = postgres(dbUrl(env), { max: 1, fetch_types: false, prepare: false });
       try {
         const added = await pollFomo(sql, env.FOMOAPI_KEY);
@@ -725,7 +753,7 @@ export default {
       }
     }
     // Every 5 minutes: QHooks launches' bonding progress and tags (qhooks-sync.ts).
-    if (env.QHOOKS_SYNC !== '0' && minute % 5 === 4) {
+    if (chain.features.qhooks && env.QHOOKS_SYNC !== '0' && minute % 5 === 4) {
       const sql = postgres(dbUrl(env), { max: 1, fetch_types: false, prepare: false });
       try {
         const r = await applyQHooks(sql, await fetchQHooksLaunches(), LAUNCHPADS.find((l) => l.id === 'qhooks')?.hooks ?? []);
@@ -742,7 +770,7 @@ export default {
       }
     }
     // Every 15 minutes: re-read linked Raeto account records (raeto.ts), so "On record" follows Raeto.
-    if (minute % 15 === 11) {
+    if (chain.features.trading && minute % 15 === 11) {
       const sql = postgres(dbUrl(env), { max: 1, fetch_types: false, prepare: false });
       try {
         const changed = await refreshRaetoRecords(sql);
@@ -774,6 +802,7 @@ export default {
   },
   // Recompute safety signals for tokens the poller saw trading (deduped within the batch).
   async queue(batch, env) {
+    useChain(env);
     // Workers allow 6 simultaneous outgoing connections per invocation, and Hyperdrive stalls when the
     // client pipelines queries on a busy connection: so 2 connections and never more than 2 queries at once.
     const sql = postgres(dbUrl(env), { max: 2, fetch_types: false, prepare: false });

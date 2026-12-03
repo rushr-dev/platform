@@ -55,6 +55,14 @@ export const ELYSIUM_LAUNCHPADS: Launchpad[] = [
   },
 ];
 
+/**
+ * Montra market caps in HYPE (measured 3 Dec 2026): launches start around 42 HYPE (start tick ~169800) and the
+ * hook emits Graduated at ~690 HYPE (8 graduations: 690.6-762.7, the overshoot is the crossing swap).
+ * Bonding progress = (cap - start) / (graduation - start).
+ */
+export const MONTRA_START_MCAP_NATIVE = 42;
+export const MONTRA_GRADUATION_MCAP_NATIVE = 690;
+
 /** Montra events (decoded by layout; no verified ABI). */
 export const ELYSIUM_TOPICS = {
   /**

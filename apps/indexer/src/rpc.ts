@@ -1,5 +1,5 @@
 import { decodeFunctionResult, encodeFunctionData, parseAbi, toFunctionSelector, type Address, type Hex } from 'viem';
-import { ABIS, NATIVE_ETH, QUOTES, UNISWAP, type RawLog } from '@rushr/core';
+import { ABIS, NATIVE_ETH, activeChain, chainKit, type RawLog } from '@rushr/core';
 
 interface RpcResponse<T> {
   id: number;
@@ -141,7 +141,7 @@ export class Rpc {
       ids.map((id) => ({
         method: 'eth_call',
         params: [
-          { to: UNISWAP.v4.positionManager, data: encodeFunctionData({ abi, functionName: 'poolKeys', args: [id.slice(0, 52) as Hex] }) },
+          { to: activeChain().uniswap.v4.positionManager!, data: encodeFunctionData({ abi, functionName: 'poolKeys', args: [id.slice(0, 52) as Hex] }) },
           'latest',
         ],
       })),
@@ -202,7 +202,7 @@ export class Rpc {
     const head = await this.blockNumber();
     for (let i = 0; i < ids.length; i += 100) {
       // Few logs per call, so the whole chain fits one request (Alchemy: any range up to 10K logs).
-      const logs = await this.filteredLogs(0n, head, { address: UNISWAP.v4.poolManager, topics: [INIT, ids.slice(i, i + 100) as Hex[]] });
+      const logs = await this.filteredLogs(0n, head, { address: activeChain().uniswap.v4.poolManagers[0]!, topics: [INIT, ids.slice(i, i + 100) as Hex[]] });
       for (const l of logs) {
         const w = (k: number) => l.data.slice(2 + k * 64, 2 + (k + 1) * 64);
         const ts = BigInt(`0x${w(1)}`);
@@ -252,13 +252,16 @@ export class Rpc {
    * Used for quote tokens other than ETH/USDG (Robinhood stock tokens, other coins used as quotes).
    */
   async usdPrices(tokens: { address: Address; decimals: number }[], ethUsd: number | null): Promise<Map<Address, number | null>> {
+    // Chains without a v4 Quoter (Elysium so far) can't price extra quotes this way: their pools stay unpriced.
+    const quoter = activeChain().uniswap.v4.quoter;
+    if (!quoter) return new Map(tokens.map((t) => [t.address, null]));
     const abi = parseAbi([
       'function quoteExactInputSingle(((address currency0, address currency1, uint24 fee, int24 tickSpacing, address hooks) poolKey, bool zeroForOne, uint128 exactAmount, bytes hookData) params) returns (uint256 amountOut, uint256 gasEstimate)',
     ]);
     const TIERS: [number, number][] = [[100, 1], [500, 10], [3000, 60], [10000, 200], [0x800000, 60]];
     const COUNTER: { address: Address; decimals: number; usd: () => number | null }[] = [
-      { address: QUOTES.USDG as Address, decimals: 6, usd: () => 1 },
-      { address: NATIVE_ETH as Address, decimals: 18, usd: () => ethUsd },
+      { address: chainKit().stable, decimals: chainKit().stableDecimals, usd: () => 1 },
+      { address: NATIVE_ETH as Address, decimals: chainKit().nativeDecimals, usd: () => ethUsd },
     ];
     const calls: { token: Address; counter: (typeof COUNTER)[number]; decimals: number }[] = [];
     const reqs = tokens.flatMap((t) =>
@@ -284,7 +287,7 @@ export class Rpc {
               },
             ],
           });
-          return { method: 'eth_call', params: [{ to: UNISWAP.v4.quoter, data }, 'latest'] };
+          return { method: 'eth_call', params: [{ to: quoter, data }, 'latest'] };
         }),
       ),
     );

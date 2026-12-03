@@ -1,6 +1,6 @@
 import { DurableObject } from 'cloudflare:workers';
 import postgres, { type Sql } from 'postgres';
-import { dbUrl, poller as pollerOf, type Env } from './env';
+import { dbUrl, poller as pollerOf, type Env, useChain } from './env';
 import { liftfunOn, tokenSnapshot, trenchesList, TRENCHES_DEFAULTS, COLUMNS, type Column } from './data';
 import { hydrator } from './hydrator';
 import { readPause } from './pause';
@@ -41,6 +41,11 @@ const REGISTER_DEBOUNCE_MS = 250;
 const HEARTBEAT_MS = 30_000;
 
 export class Gateway extends DurableObject<Env> {
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    useChain(env);
+  }
+
   private sql?: Sql;
   private index = -1;
   private epoch = '';

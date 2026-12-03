@@ -5,7 +5,7 @@ import { ELYSIUM } from './elysium';
 
 export type { ChainConfig } from './config';
 export { setActiveChain, activeChain, chainKit, type ChainKit } from './active';
-export { ELYSIUM, ELYSIUM_TOKENS, ELYSIUM_TOPICS, ELYSIUM_LAUNCHPADS, HYPE_USD_REFERENCE_POOLS } from './elysium';
+export { ELYSIUM, ELYSIUM_TOKENS, ELYSIUM_TOPICS, ELYSIUM_LAUNCHPADS, HYPE_USD_REFERENCE_POOLS, MONTRA_START_MCAP_NATIVE, MONTRA_GRADUATION_MCAP_NATIVE } from './elysium';
 
 /** Robinhood Chain is the default everywhere a chain isn't given (every existing URL and row). */
 export const DEFAULT_CHAIN_ID = 4663;

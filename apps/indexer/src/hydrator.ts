@@ -1,8 +1,8 @@
 import { DurableObject } from 'cloudflare:workers';
 import postgres, { type Sql } from 'postgres';
 import type { Address, Hex } from 'viem';
-import { NATIVE_ETH, PAIR_SWAP_TOPICS, PONS_LAUNCH_TOPICS, PriceReference, QUOTES, ROBINHOOD_CHAIN, STOCK_QUOTES, TOPICS, UNISWAP, decodeLogs, type PoolInfo, type RawLog } from '@rushr/core';
-import { dbUrl, holderHistory, poller as pollerOf, type Env } from './env';
+import { PAIR_SWAP_TOPICS, PONS_LAUNCH_TOPICS, PriceReference, STOCK_QUOTES, TOPICS, activeChain, chainKit, decodeLogs, type PoolInfo, type RawLog } from '@rushr/core';
+import { dbUrl, holderHistory, poller as pollerOf, type Env, useChain } from './env';
 import { isPaused } from './pause';
 import { Pipeline } from './pipeline';
 import { Rpc } from './rpc';
@@ -35,7 +35,8 @@ const V4_SWAP = '0x40e9cecb9f5f1f1c5b9c97dec2917b7ee92e57ba5563708daca94dd84ad71
 const TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef' as Hex;
 const ADDRESS_CHUNK = 500;
 /** ETH/WETH/USDG: what tokens are priced in. */
-const CORE = new Set<string>([NATIVE_ETH, QUOTES.WETH, QUOTES.USDG]);
+/** Native, wrapped native and stable of the active chain (a quote token's own page trades against these). */
+const core = () => chainKit().coreQuotes;
 const STOCK = new Set<string>(Object.values(STOCK_QUOTES));
 /** Most frequent transfer counterparties checked for v3/v2 Swap events per window. */
 const MAX_CANDIDATES = 1_000;
@@ -46,6 +47,11 @@ const topicOf = (a: string) => `0x${a.slice(2).toLowerCase().padStart(64, '0')}`
 const addrOf = (t: string) => `0x${t.slice(26)}`.toLowerCase();
 
 export class TokenHydrator extends DurableObject<Env> {
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    useChain(env);
+  }
+
   private running?: Promise<void>;
   private state: HydrationState | null = null;
   /** Latest hydration snapshot, replayed to viewers who subscribe mid-hydration. */
@@ -54,7 +60,7 @@ export class TokenHydrator extends DurableObject<Env> {
   /** Start (or join) a hydration. Returns at once with the current state; progress is streamed to gateways. */
   async hydrate(token: string): Promise<{ state: HydrationState; /** JSON of the latest hydration snapshot data */ snapshot?: string }> {
     token = token.toLowerCase();
-    if (CORE.has(token)) return { state: 'not_token' }; // ETH/WETH/USDG are the quotes everything is priced in
+    if (core().has(token)) return { state: 'not_token' }; // ETH/WETH/USDG are the quotes everything is priced in
     if (this.running) return { state: this.state ?? 'hydrating', snapshot: this.lastSnapshot ?? undefined };
     const notToken = await this.ctx.storage.get<number>('notTokenUntil');
     if (notToken && notToken > Date.now()) return { state: 'not_token' };
@@ -101,8 +107,8 @@ export class TokenHydrator extends DurableObject<Env> {
       }
       const wasTracked = (known?.n ?? 0) > 0;
       const r1 = Date.now() - t0;
-      const head = headRaw - BigInt(ROBINHOOD_CHAIN.confirmations);
-      const blocks = (s: number) => BigInt(Math.ceil(s / ROBINHOOD_CHAIN.blockTimeSeconds));
+      const head = headRaw - BigInt(activeChain().confirmations);
+      const blocks = (s: number) => BigInt(Math.ceil(s / activeChain().blockTimeSeconds));
 
       // Pools that can't be found from recent transfers: every v4 pool of the token (Initialize, either
       // side) and its PONS curve. Few logs, so the whole chain fits one request each.
@@ -113,11 +119,11 @@ export class TokenHydrator extends DurableObject<Env> {
       // (currencies are sorted, so the pair fixes both topic positions). Asking for "any pool with the
       // token" returns every pool that uses it as a quote: thousands for a stock token.
       const isStock = STOCK.has(token);
-      const quotes = [...CORE, ...(isStock ? [] : [...STOCK])];
+      const quotes = [...core(), ...(isStock || !activeChain().features.stocks ? [] : [...STOCK])];
       const [initLists, launches, firstTransfers] = await Promise.all([
         Promise.all(
           quotes.map((q) =>
-            rpc.filteredLogs(0n, head, { address: UNISWAP.v4.poolManager, topics: q < token ? [INIT, null, topicOf(q), tok] : [INIT, null, tok, topicOf(q)] }),
+            rpc.filteredLogs(0n, head, { address: activeChain().uniswap.v4.poolManagers[0]!, topics: q < token ? [INIT, null, topicOf(q), tok] : [INIT, null, tok, topicOf(q)] }),
           ),
         ),
         rpc.filteredLogs(0n, head, { topics: [PONS_LAUNCH_TOPICS, tok] }),
@@ -148,7 +154,7 @@ export class TokenHydrator extends DurableObject<Env> {
         for (const [a] of [...freq].sort((x, y) => y[1] - x[1]).slice(0, MAX_CANDIDATES)) pairCandidates.add(a);
         const fetches: Promise<RawLog[]>[] = [];
         for (let i = 0; i < v4Ids.length; i += 100) {
-          fetches.push(rpc.filteredLogs(from, to, { address: UNISWAP.v4.poolManager, topics: [V4_SWAP, v4Ids.slice(i, i + 100) as Hex[]] }));
+          fetches.push(rpc.filteredLogs(from, to, { address: activeChain().uniswap.v4.poolManagers[0]!, topics: [V4_SWAP, v4Ids.slice(i, i + 100) as Hex[]] }));
         }
         const cands = [...pairCandidates];
         for (let i = 0; i < cands.length; i += ADDRESS_CHUNK) {
@@ -223,21 +229,21 @@ export class TokenHydrator extends DurableObject<Env> {
     for (const { id, key } of keys) {
       if (!key || (key.currency0 !== token && key.currency1 !== token)) continue;
       const quote = key.currency0 === token ? key.currency1 : key.currency0;
-      if (!CORE.has(quote) && (STOCK.has(token) || !STOCK.has(quote))) continue;
+      if (!core().has(quote) && (STOCK.has(token) || !STOCK.has(quote))) continue;
       const dex = logs.some((l) => l.address.toLowerCase() === id && l.topics[0] === TOPICS.v2Swap) ? 'v2' : 'v3';
       pools.set(id, { id, token: token as Address, quote: quote as Address, tokenIsCurrency0: key.currency0 === token, dex, launchpad: null, hooks: null, block: 0n, time: 0 });
     }
     const r = decodeLogs([...logs].sort(chainOrder), {
       getPool: (id) => pools.get(id), isTracked: (t) => t === token, curveQuote: (c) => curveQuotes.get(c), focusToken: token as Address,
     });
-    const usdPer = (q: string) => (q === QUOTES.USDG ? 1 : q === QUOTES.WETH || q === NATIVE_ETH ? ethUsd : null);
+    const usdPer = (q: string) => (q === chainKit().stable ? 1 : chainKit().nativeLike.has(q) ? ethUsd : null);
     const reference = new PriceReference();
     const supply = Number(meta.totalSupply) / 10 ** meta.decimals;
     const trades = r.swaps
       .filter((x) => x.token === token)
       .map((x) => {
         const per = usdPer(x.quote);
-        const qd = x.quote === QUOTES.USDG ? 6 : 18;
+        const qd = x.quote === chainKit().stable ? chainKit().stableDecimals : 18;
         const usd = per == null ? null : (Number(x.quoteAmount) / 10 ** qd) * per;
         const tokens = Number(x.tokenAmount) / 10 ** meta.decimals;
         // Same outlier guard as the indexer: dust never prices the token.
@@ -293,6 +299,11 @@ export class TokenHydrator extends DurableObject<Env> {
 
 /** Global rate limit for hydrations (a rolling minute). One instance: "global". */
 export class RpcBudget extends DurableObject<Env> {
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    useChain(env);
+  }
+
   private hits: number[] = [];
 
   async take(perMinute: number): Promise<boolean> {

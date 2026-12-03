@@ -3,6 +3,7 @@ import type { LiveFeed } from './feed';
 import type { Backfiller } from './backfill';
 import type { Gateway } from './gateway';
 import type { RpcBudget, TokenHydrator } from './hydrator';
+import { getChain, setActiveChain, type ChainConfig } from '@rushr/core';
 
 export interface Env {
   CHAIN_ID: string;
@@ -88,4 +89,15 @@ export function dbUrl(env: Env): string {
   const url = env.HYPERDRIVE?.connectionString ?? env.DATABASE_URL;
   if (!url) throw new Error('No database configured: set HYPERDRIVE binding or DATABASE_URL');
   return url;
+}
+
+/**
+ * Select this deployment's chain from CHAIN_ID (unset/empty = Robinhood Chain). Called at every entry point
+ * (requests, cron, queues, each Durable Object), so chain-aware code (core chain/active.ts) reads the right
+ * chain. A worker only ever runs one chain, so this is idempotent.
+ */
+export function useChain(env: Pick<Env, 'CHAIN_ID'>): ChainConfig {
+  const chain = getChain(env.CHAIN_ID || undefined);
+  setActiveChain(chain);
+  return chain;
 }

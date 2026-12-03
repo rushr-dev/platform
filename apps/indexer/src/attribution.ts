@@ -9,10 +9,10 @@
 // repairTraders fixes that per batch (no RPC: the poll path already has the Transfers), and
 // reattributeSwaps re-credits older rows from the indexed transfers table (admin backfill).
 import type { Sql, TransactionSql } from 'postgres';
-import { INFRA_ADDRESSES } from '@rushr/core';
+import { chainKit } from '@rushr/core';
 
-export const INFRA = INFRA_ADDRESSES.map((a) => a.toLowerCase());
-const INFRA_SET = new Set(INFRA);
+/** Router and PoolManager addresses of the active chain: never the trader. */
+const infra = () => [...chainKit().infra];
 
 type Db = Sql | TransactionSql;
 export interface Pair {
@@ -25,7 +25,7 @@ export interface Pair {
  * wallet: re-credit them. Returns the (wallet, token) pairs whose positions need a recompute.
  */
 export async function repairTraders(tx: Db, swaps: { tx: string; logIndex: number; token: string; trader: string }[]): Promise<Pair[]> {
-  const known = swaps.filter((s) => !INFRA_SET.has(s.trader.toLowerCase()));
+  const known = swaps.filter((s) => !chainKit().infra.has(s.trader.toLowerCase()));
   if (!known.length) return [];
   const out: Pair[] = [];
   for (let i = 0; i < known.length; i += 2000) {
@@ -33,7 +33,7 @@ export async function repairTraders(tx: Db, swaps: { tx: string; logIndex: numbe
     out.push(...(await tx<Pair[]>`
       update swaps s set trader = v.trader
       from unnest(${c.map((s) => s.tx)}::text[], ${c.map((s) => s.logIndex)}::int[], ${c.map((s) => s.trader.toLowerCase())}::text[]) v(tx, li, trader)
-      where s.tx = v.tx and s.log_index = v.li and s.trader = any(${INFRA}) and s.trader <> v.trader
+      where s.tx = v.tx and s.log_index = v.li and s.trader = any(${infra()}) and s.trader <> v.trader
       returning v.trader as wallet, s.token`));
   }
   return dedupe(out);
@@ -68,7 +68,7 @@ export async function reattributeSwaps(
   const rows = await sql<{ tx: string; log_index: number; block: string; token: string; side: string; usd: number | null; wallet: string | null }[]>`
     with r as (
       select s.tx, s.log_index, s.block, s.token, s.side, s.usd from swaps s
-      where s.trader = any(${INFRA})
+      where s.trader = any(${infra()})
         and (${before?.block ?? null}::bigint is null or (s.block, s.log_index) < (${before?.block ?? null}::bigint, ${before?.logIndex ?? 0}::int))
       order by s.block desc, s.log_index desc
       limit ${opts.limit}
@@ -78,7 +78,7 @@ export async function reattributeSwaps(
                   else (array_agg(t."from" order by t.log_index))[1] end
       from transfers t
       where t.tx = r.tx and t.token = r.token
-        and (case when r.side = 'buy' then t."to" else t."from" end) <> all(${INFRA})
+        and (case when r.side = 'buy' then t."to" else t."from" end) <> all(${infra()})
         and not exists (select 1 from pools p where p.id = (case when r.side = 'buy' then t."to" else t."from" end))
     ) as wallet
     from r`;
@@ -89,7 +89,7 @@ export async function reattributeSwaps(
     const res = await sql<Pair[]>`
       update swaps s set trader = v.wallet
       from unnest(${hits.map((h) => h.tx)}::text[], ${hits.map((h) => h.log_index)}::int[], ${hits.map((h) => h.wallet)}::text[]) v(tx, li, wallet)
-      where s.tx = v.tx and s.log_index = v.li and s.trader = any(${INFRA})
+      where s.tx = v.tx and s.log_index = v.li and s.trader = any(${infra()})
       returning v.wallet as wallet, s.token`;
     updated = res.length;
     pairs = dedupe([...res]);

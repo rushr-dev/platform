@@ -1,8 +1,8 @@
 import { DurableObject } from 'cloudflare:workers';
 import postgres, { type Sql } from 'postgres';
-import { ETH_USD_REFERENCE_POOLS, PAIR_SWAP_TOPICS, ROBINHOOD_CHAIN, TOPICS, UNISWAP, catalogTopics, type RawLog } from '@rushr/core';
+import { PAIR_SWAP_TOPICS, TOPICS, activeChain, catalogTopics, type RawLog } from '@rushr/core';
 import type { Address, Hex } from 'viem';
-import { dbUrl, type Env } from './env';
+import { dbUrl, type Env, useChain } from './env';
 import { Pipeline } from './pipeline';
 import { Rpc } from './rpc';
 import { liftfunOn } from './data';
@@ -69,6 +69,11 @@ interface PoolJob {
 }
 
 export class Backfiller extends DurableObject<Env> {
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    useChain(env);
+  }
+
   private sql?: Sql;
   private pipeline?: Pipeline;
   private rpc?: Rpc;
@@ -259,8 +264,8 @@ export class Backfiller extends DurableObject<Env> {
     if (!job) {
       const pending = (await this.ctx.storage.get<string[]>('poolsPending')) ?? [];
       if (!pending.length) return false;
-      const head = (await rpc.blockNumber()) - BigInt(ROBINHOOD_CHAIN.confirmations);
-      const back = BigInt(Math.ceil(POOL_HISTORY_S / ROBINHOOD_CHAIN.blockTimeSeconds));
+      const head = (await rpc.blockNumber()) - BigInt(activeChain().confirmations);
+      const back = BigInt(Math.ceil(POOL_HISTORY_S / activeChain().blockTimeSeconds));
       job = { pools: pending, cursor: (head - back).toString(), end: head.toString() };
       await this.ctx.storage.put('poolJob', job);
       await this.ctx.storage.delete('poolsPending');
@@ -276,7 +281,7 @@ export class Backfiller extends DurableObject<Env> {
       const curves = rows.filter((r) => r.dex === 'pons-curve').map((r) => r.id);
       const logs: RawLog[] = [];
       for (let i = 0; i < v4.length; i += FILTER_CHUNK) {
-        logs.push(...(await rpc.filteredLogs(from, to, { address: UNISWAP.v4.poolManager, topics: [V4_SWAP, v4.slice(i, i + FILTER_CHUNK) as Hex[]] })));
+        logs.push(...(await rpc.filteredLogs(from, to, { address: activeChain().uniswap.v4.poolManagers[0]!, topics: [V4_SWAP, v4.slice(i, i + FILTER_CHUNK) as Hex[]] })));
       }
       for (let i = 0; i < pairs.length; i += FILTER_CHUNK) {
         logs.push(...(await rpc.filteredLogs(from, to, { address: pairs.slice(i, i + FILTER_CHUNK), topics: [PAIR_SWAP_TOPICS] })));
@@ -622,14 +627,14 @@ export class Backfiller extends DurableObject<Env> {
   private async windowLogs(sql: Sql, rpc: Rpc, from: bigint, to: bigint): Promise<RawLog[]> {
     const pools = await sql<{ id: string; dex: string }[]>`
       select id, dex from pools where created_block <= ${to.toString()}`;
-    const v4 = [...new Set([...pools.filter((p) => p.dex === 'uniswap-v4').map((p) => p.id), ...ETH_USD_REFERENCE_POOLS])];
+    const v4 = [...new Set([...pools.filter((p) => p.dex === 'uniswap-v4').map((p) => p.id), ...activeChain().nativeUsdReferencePools.map((p) => p.toLowerCase())])];
     const curves = pools.filter((p) => p.dex === 'pons-curve').map((p) => p.id);
     const pairs = pools.filter((p) => p.dex === 'v3' || p.dex === 'v2').map((p) => p.id);
     const out: RawLog[] = [];
     for (let i = 0; i < v4.length; i += FILTER_CHUNK) {
       out.push(
         ...(await rpc.filteredLogs(from, to, {
-          address: UNISWAP.v4.poolManager,
+          address: activeChain().uniswap.v4.poolManagers[0]!,
           topics: [V4_SWAP, v4.slice(i, i + FILTER_CHUNK) as Hex[]],
         })),
       );

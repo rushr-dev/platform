@@ -1,5 +1,6 @@
 import { DurableObject } from 'cloudflare:workers';
 import type { Env } from './env';
+import { useChain } from './env';
 
 /**
  * Live updates to terminal clients over WebSocket (hibernation API, so idle sockets cost nothing).
@@ -23,6 +24,11 @@ interface Attachment {
 const MAX_TOPICS = 20;
 
 export class LiveFeed extends DurableObject<Env> {
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    useChain(env);
+  }
+
   override async fetch(request: Request): Promise<Response> {
     if (request.headers.get('Upgrade') !== 'websocket') {
       return new Response('Expected websocket', { status: 426 });

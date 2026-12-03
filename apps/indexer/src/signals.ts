@@ -1,6 +1,6 @@
 import type { Sql } from 'postgres';
 import type { Address } from 'viem';
-import { BURN_ADDRESSES, INFRA_ADDRESSES, computeSignals, isContractCode, type TokenSignals, type TokenSnapshot } from '@rushr/core';
+import { BURN_ADDRESSES, chainKit, computeSignals, isContractCode, type TokenSignals, type TokenSnapshot } from '@rushr/core';
 import type { Rpc } from './rpc';
 import { CONTRACT_TAX_TTL_S, readPonsTax, type ContractTax } from './pons-tax';
 
@@ -10,7 +10,8 @@ const FUND_EARLY_BUYERS = 20;
 /** A funder that funded this many known wallets is an exchange/bridge, not a cluster signal. */
 const COMMON_FUNDER_MIN = 50;
 
-const EXCLUDED = INFRA_ADDRESSES.map((a) => a.toLowerCase());
+/** Infra addresses of the active chain (routers, PoolManager): never counted as holders or traders. */
+const excludedAddrs = () => [...chainKit().infra];
 const BURNS = new Set<string>(BURN_ADDRESSES.map((a) => a.toLowerCase()));
 /** Top holders checked for contract code (one eth_getCode each, cached in wallets.is_contract). */
 const CODE_TOP_HOLDERS = 50;
@@ -45,7 +46,7 @@ export async function loadSnapshot(
   >`select address, symbol, name, total_supply, deployer, created_at, created_block, main_pool, launch_indexed, launchpad, holders from tokens where address = ${token}`;
   if (!t) return null;
   const createdAt = Math.floor(t.created_at.getTime() / 1000);
-  const excluded = [...EXCLUDED, ...(t.main_pool && t.main_pool.length === 42 ? [t.main_pool] : [])];
+  const excluded = [...excludedAddrs(), ...(t.main_pool && t.main_pool.length === 42 ? [t.main_pool] : [])];
 
   // Top balances, then split people from burns, pools/curves/hooks and contracts.
   const top = await sql<{ wallet: string; amount: string }[]>`
@@ -314,7 +315,7 @@ export async function taxSampleRows(sql: Sql, token: string) {
         -- Transfers recorded for the tx (not for history we skipped), and a real wallet as the trader
         -- (a router fallback means the recipient wasn't resolved, so its net flow says nothing).
         and exists (select 1 from transfers x where x.tx = s.tx and x.token = s.token)
-        and s.trader <> all(${EXCLUDED})
+        and s.trader <> all(${excludedAddrs()})
       order by s.block desc, s.log_index desc limit 40
     ),
     nets as (

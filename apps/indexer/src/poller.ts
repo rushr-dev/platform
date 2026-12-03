@@ -1,7 +1,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import postgres, { type Sql } from 'postgres';
-import { PAIR_SWAP_TOPICS, ROBINHOOD_CHAIN, tradeTopics, type RawLog } from '@rushr/core';
-import { dbUrl, poolHistory, type Env } from './env';
+import { PAIR_SWAP_TOPICS, activeChain, tradeTopics, type RawLog } from '@rushr/core';
+import { dbUrl, poolHistory, type Env, useChain } from './env';
 import { Pipeline, type BatchStats, type RangeStats } from './pipeline';
 import { tokenSummaries } from './api';
 import { columnOf, liftfunOn, tokenStats, type Column } from './data';
@@ -74,6 +74,11 @@ interface LiveStats {
  * it returns, so holders and balances come from polling at a fraction of the cost (~2-4s behind).
  */
 export class ChainPoller extends DurableObject<Env> {
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    useChain(env);
+  }
+
   private sql?: Sql;
   private pipeline?: Pipeline;
   /** Separate pipeline + queue for the live path, so a slow catch-up range never delays live trades. */
@@ -386,7 +391,7 @@ export class ChainPoller extends DurableObject<Env> {
     let throttled = false;
     let steps = 0;
     try {
-      const head = (await rpc.blockNumber()) - BigInt(ROBINHOOD_CHAIN.confirmations);
+      const head = (await rpc.blockNumber()) - BigInt(activeChain().confirmations);
       await this.stage('head');
       let cursor: bigint = (await pipeline.cursor()) ?? head - BigInt(this.env.START_BLOCKS_BACK ?? '33000');
       // A range that never finished (the isolate was killed mid-step, e.g. on a huge airdrop) is retried

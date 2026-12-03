@@ -1,11 +1,12 @@
 import type { Sql } from 'postgres';
-import { V4_PLATFORMS } from '@rushr/core';
+import { activeChain, chainKit } from '@rushr/core';
 import { Rpc } from './rpc';
 import { WALLET_SQL, walletPositions } from './wallets';
 import { DEAD_WALLETS } from './supply';
 
-const PLATFORM_HOOKS = Object.keys(V4_PLATFORMS);
-const PLATFORM_IDS = PLATFORM_HOOKS.map((h) => V4_PLATFORMS[h as keyof typeof V4_PLATFORMS]!.id);
+/** v4 platforms of the active chain (hook → platform id), as two arrays for SQL. */
+const platformHooks = () => Object.keys(activeChain().v4Platforms);
+const platformIds = () => Object.values(activeChain().v4Platforms).map((p) => p.id);
 
 /**
  * Reads shared by the HTTP API and the realtime gateways (snapshots). Shapes follow docs/realtime.md.
@@ -26,8 +27,8 @@ export async function tokenSummaries(sql: Sql, where: { addresses?: string[] } =
       (s.data->>'airdroppedHolders')::int as airdropped, (s.data->>'copycat')::bool as copycat,
       (s.data->'dev'->>'serialLauncher')::bool as serial_launcher, coalesce((s.data->>'spam')::bool, false) as spam,
       -- Quote asset as a symbol (ETH, WETH, USDG, stock tokens, other coins we track).
-      case t.quote when '0x0000000000000000000000000000000000000000' then 'ETH' when '0x0bd7d308f8e1639fab988df18a8011f41eacad73' then 'WETH'
-        when '0x5fc5360d0400a0fd4f2af552add042d716f1d168' then 'USDG' when '0x4a0e65a3eccec6dbe60ae065f2e7bb85fae35eea' then 'SPCX'
+      case t.quote when ${chainKit().native} then ${activeChain().nativeSymbol} when ${chainKit().wrapped} then ${'W' + activeChain().nativeSymbol}
+        when ${chainKit().stable} then ${activeChain().stable.symbol} when '0x4a0e65a3eccec6dbe60ae065f2e7bb85fae35eea' then 'SPCX'
         when '0x5e81213613b6b86eab4c6c50d718d34359459786' then 'TTWO' when '0xd0601ce157db5bdc3162bbac2a2c8af5320d9eec' then 'NVDA'
         else (select q.symbol from tokens q where q.address = t.quote) end as quote_symbol,
       (select count(*)::int from swaps x where x.token = t.address and x.time > now() - interval '24 hours') as trades_24h,
@@ -39,13 +40,13 @@ export async function tokenSummaries(sql: Sql, where: { addresses?: string[] } =
       coalesce((s.data->>'noSells')::bool, false) as no_sells, coalesce((s.data->'dev'->>'farm')::bool, false) as farm,
       null::float8 as fees_paid_usd,
       -- Launch platform behind a hooked v4 pool (Fobo, Clanker, ...), else the launchpad itself.
-      coalesce((select (${PLATFORM_IDS}::text[])[array_position(${PLATFORM_HOOKS}::text[], p.hooks)] from pools p where p.id = t.main_pool), t.launchpad) as platform
+      coalesce((select (${platformIds()}::text[])[array_position(${platformHooks()}::text[], p.hooks)] from pools p where p.id = t.main_pool), t.launchpad) as platform
     from tokens t left join signals s on s.token = t.address
     where t.address = any(${where.addresses ?? []})`;
 }
 
 /** Launchpads whose tokens trade on a bonding curve before graduating. */
-export const CURVE_LAUNCHPADS = ['pons', 'liftfun', 'qhooks'];
+export const CURVE_LAUNCHPADS = ['pons', 'liftfun', 'qhooks', 'montra'];
 /**
  * Curve launchpads whose progress we keep current, so they can show in Almost bonded. lift.fun's
  * progress only updates while LIFTFUN_ENABLED=1; otherwise a frozen value would leave stale cards there.
@@ -150,9 +151,6 @@ export async function trenchesList(sql: Sql, q: TrenchesQuery) {
 
 /** Re-measure a v3/v2 pool's TVL (its token balances) at most this often; reads are on demand, per page view. */
 export const POOL_TVL_TTL_S = 30;
-const NATIVE = '0x0000000000000000000000000000000000000000';
-const WETH = '0x0bd7d308f8e1639fab988df18a8011f41eacad73';
-const USDG = '0x5fc5360d0400a0fd4f2af552add042d716f1d168';
 
 /**
  * Every pool of a token we index, busiest first, with its routing key (Universal Router needs
@@ -183,8 +181,8 @@ export async function tokenPools(sql: Sql, rpcUrl: string | null, token: string)
       select address, decimals, price_usd from tokens where address = any(${quotes})`;
     const [eth] = await sql<{ value: { usd: number } }[]>`select value from indexer_state where key = 'eth_usd'`;
     const quoteInfo = (q: string): { decimals: number; usd: number | null } => {
-      if (q === USDG) return { decimals: 6, usd: 1 };
-      if (q === WETH || q === NATIVE) return { decimals: 18, usd: eth?.value.usd ?? null };
+      if (q === chainKit().stable) return { decimals: chainKit().stableDecimals, usd: 1 };
+      if (chainKit().nativeLike.has(q)) return { decimals: chainKit().nativeDecimals, usd: eth?.value.usd ?? null };
       const r = qrows.find((x) => x.address === q);
       return { decimals: r?.decimals ?? 18, usd: r?.price_usd ? Number(r.price_usd) : null };
     };
@@ -219,7 +217,7 @@ export async function tokenPools(sql: Sql, rpcUrl: string | null, token: string)
       launchpad: p.launchpad,
       quote: p.quote,
       token_is_currency0: p.token_is_currency0,
-      key: routable ? { currency0: c0, currency1: c1, fee: p.fee, tickSpacing: p.tick_spacing, hooks: p.dex === 'uniswap-v4' ? (p.hooks ?? NATIVE) : null } : null,
+      key: routable ? { currency0: c0, currency1: c1, fee: p.fee, tickSpacing: p.tick_spacing, hooks: p.dex === 'uniswap-v4' ? (p.hooks ?? chainKit().native) : null } : null,
       liquidity_usd: p.liquidity_usd == null ? null : Number(p.liquidity_usd),
       liquidity_at: p.liquidity_at,
       volume_24h_usd: vol.get(p.id)?.usd ?? 0,
