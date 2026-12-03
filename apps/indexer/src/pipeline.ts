@@ -1,18 +1,14 @@
 import type { Sql, TransactionSql } from 'postgres';
 import type { Address, Hex } from 'viem';
 import {
-  LAUNCHPADS,
   NATIVE_ETH,
-  PAIR_FACTORIES,
   PONS_LAUNCH_TOPICS,
-  QUOTES,
   TOPICS,
-  STOCK_QUOTES,
   PriceReference,
   applyTrade,
   emptyPosition,
   decodeLogs,
-  launchpadForHook,
+  chainKit,
   subscribedTopics,
   type DecodeResult,
   type DecodedSwap,
@@ -25,9 +21,9 @@ import { HistoryTooLarge, type Rpc } from './rpc';
 import { repairTraders, type Pair } from './attribution';
 import { applySupply, capSupplySql } from './supply';
 
-const ETH_LIKE = new Set<string>([NATIVE_ETH, QUOTES.WETH]);
+/** The active chain's lookups (core chain/active.ts): native, wrapped native, stable, quotes, launchpads. */
+const k = () => chainKit();
 const ZERO = NATIVE_ETH;
-const QUOTE_SET = new Set<string>([NATIVE_ETH, QUOTES.WETH, QUOTES.USDG, ...Object.values(STOCK_QUOTES)]);
 /** Only start tracking tokens discovered mid-life if they were created within this window. */
 const DISCOVER_MAX_AGE_S = 7 * 24 * 3600;
 /** A token whose first transfer is this much older than its first pool predates that pool. */
@@ -36,10 +32,9 @@ const ORIGIN_GAP_S = 10 * 60;
 const HISTORY_BUDGET = { maxLogs: 20_000, maxMs: 10_000 };
 /** First ~66s after launch (0.11s blocks): enough for bundle (first blocks) and sniper (first 5s) signals. */
 const LAUNCH_WINDOW_BLOCKS = 600n;
-const LAUNCHER_TO_PAD = new Map<string, PoolInfo['launchpad']>([
-  ...LAUNCHPADS.filter((l) => l.launcher).map((l) => [l.launcher!, l.id] as const),
-  ['0x1eef016f22a943abc7dd11422edee9d235942104', 'doppler'], // Doppler Airlock proxy
-]);
+/** Launch contract → launchpad, from the active chain's registry, plus Doppler's Airlock proxy (Robinhood Chain). */
+const launcherPad = (to: string): PoolInfo['launchpad'] | null =>
+  k().launchers.get(to) ?? (to === '0x1eef016f22a943abc7dd11422edee9d235942104' ? 'doppler' : null);
 
 /** A pool's two sides and how it trades, from PositionManager (v4) or token0()/token1()/factory() (v3/v2). */
 interface PoolKey {
@@ -174,7 +169,7 @@ export class Pipeline {
     }
     const [eth] = await this.sql<{ value: { usd: number } }[]>`select value from indexer_state where key = 'eth_usd'`;
     this.ethUsd = eth?.value.usd ?? null;
-    const extra = [...new Set(pools.map((p) => p.quote).filter((q) => !ETH_LIKE.has(q) && q !== QUOTES.USDG))];
+    const extra = [...new Set(pools.map((p) => p.quote).filter((q) => !k().nativeLike.has(q) && q !== k().stable))];
     if (extra.length) {
       const meta = await this.rpc.tokenMetadata(extra as Address[]);
       meta.forEach((m) => this.quotes.set(m.token, { decimals: m.decimals, usd: null, pricedAt: 0 }));
@@ -248,7 +243,7 @@ export class Pipeline {
       .filter((c) => !this.pools.has(c));
     const curveQuotes = launchedCurves.length ? await this.rpc.curveQuotes(launchedCurves) : new Map<string, Address>();
     // Curves priced in something other than ETH/USDG (stock tokens, other coins): register those quotes.
-    const unseen = [...new Set(curveQuotes.values())].filter((q) => !ETH_LIKE.has(q) && q !== QUOTES.USDG && !this.quotes.has(q));
+    const unseen = [...new Set(curveQuotes.values())].filter((q) => !k().nativeLike.has(q) && q !== k().stable && !this.quotes.has(q));
     if (unseen.length) {
       const meta = await this.rpc.tokenMetadata(unseen);
       meta.forEach((m) => this.quotes.set(m.token, { decimals: m.decimals, usd: null, pricedAt: 0 }));
@@ -276,7 +271,7 @@ export class Pipeline {
     lap('quotes');
     // A tracked token showing up in a pool with the PONS v2 hook has graduated from its curve.
     for (const p of r.pools) {
-      if (p.hooks && launchpadForHook(p.hooks) === 'pons' && (this.tokens.has(p.token) || r.launches.some((l) => l.token === p.token))) {
+      if (p.hooks && k().launchpadForHook(p.hooks) === 'pons' && (this.tokens.has(p.token) || r.launches.some((l) => l.token === p.token))) {
         if (!r.migrations.some((m) => m.token === p.token)) r.migrations.push({ token: p.token, pool: p.id, block: p.block, time: p.time });
       }
     }
@@ -530,7 +525,7 @@ export class Pipeline {
     }
     if (missPairs.length) {
       for (const { id, key } of await this.rpc.pairKeys(missPairs)) {
-        const f = key?.factory ? PAIR_FACTORIES[key.factory] : undefined;
+        const f = key?.factory ? k().chain.pairFactories[key.factory as Address] : undefined;
         this.poolKeyCache.set(
           id,
           key
@@ -568,8 +563,8 @@ export class Pipeline {
       if (!key) { this.ignorePool(id, null); continue; }
       // A coin used as the quote of other pools (e.g. PONS/XYZ) is still the token when paired with ETH/USDG.
       // The hydrated token is the traded side against ETH/WETH/USDG even if it's a stock token.
-      const focus = (a: string, other: string) => a === this.opts.onlyToken && (ETH_LIKE.has(other) || other === QUOTES.USDG);
-      const isQuote = (a: string, other: string) => !focus(a, other) && (QUOTE_SET.has(a) || (this.quotes.has(a) && !QUOTE_SET.has(other)));
+      const focus = (a: string, other: string) => a === this.opts.onlyToken && (k().nativeLike.has(other) || other === k().stable);
+      const isQuote = (a: string, other: string) => !focus(a, other) && (k().quoteSet.has(a) || (this.quotes.has(a) && !k().quoteSet.has(other)));
       let q0 = isQuote(key.currency0, key.currency1);
       let q1 = isQuote(key.currency1, key.currency0);
       if (q0 && q1) { this.ignorePool(id, null); continue; }
@@ -594,7 +589,7 @@ export class Pipeline {
     }
     lap(`origins(${unknown.length})`);
     for (const { id, key, token, quote } of candidates) {
-      let pad = key.dex === 'uniswap-v4' ? launchpadForHook(key.hooks) : null;
+      let pad = key.dex === 'uniswap-v4' ? k().launchpadForHook(key.hooks) : null;
       if (!this.tokens.has(token) && !newTokens.some((n) => n.token === token)) {
         // Each new token costs a history fetch and a launch-window replay: take a few per range and
         // leave the rest for the next one (not ignored; the pool-history backfill fills in their swaps).
@@ -606,10 +601,10 @@ export class Pipeline {
           this.ignorePool(id, token);
           continue;
         }
-        const originPad = LAUNCHER_TO_PAD.get(origin.to) ?? null;
+        const originPad = launcherPad(origin.to);
         pad = originPad ?? pad ?? 'uniswap-v4';
         // PONS tokens only trade on Uniswap after graduating from their curve: a PONS-hook pool means graduated.
-        const graduated = originPad === 'pons' || (key.dex === 'uniswap-v4' && launchpadForHook(key.hooks) === 'pons');
+        const graduated = originPad === 'pons' || (key.dex === 'uniswap-v4' && k().launchpadForHook(key.hooks) === 'pons');
         if (graduated) pad = 'pons';
         newTokens.push({ token, origin, pad, migrated: graduated, pool: id });
       }
@@ -720,16 +715,16 @@ export class Pipeline {
 
   private updateEthUsd(r: DecodeResult) {
     const prices = r.ethUsd
-      .map((o) => Number(o.usdgAmount) / 1e6 / (Number(o.ethAmount) / 1e18))
-      .filter((p) => p > 100 && p < 100_000)
+      .map((o) => Number(o.usdgAmount) / 10 ** k().stableDecimals / (Number(o.ethAmount) / 10 ** k().nativeDecimals))
+      .filter((p) => p > k().nativeUsdRange[0] && p < k().nativeUsdRange[1])
       .sort((a, b) => a - b);
     if (prices.length) this.ethUsd = prices[Math.floor(prices.length / 2)]!;
   }
 
   /** Decimals and USD value of a quote asset (ETH/WETH/USDG, or a priced extra quote). */
   private quoteUsd(quote: string): { decimals: number; usd: number } | null {
-    if (quote === QUOTES.USDG) return { decimals: 6, usd: 1 };
-    if (ETH_LIKE.has(quote)) return this.ethUsd ? { decimals: 18, usd: this.ethUsd } : null;
+    if (quote === k().stable) return { decimals: k().stableDecimals, usd: 1 };
+    if (k().nativeLike.has(quote)) return this.ethUsd ? { decimals: k().nativeDecimals, usd: this.ethUsd } : null;
     const extra = this.quotes.get(quote);
     return extra?.usd ? { decimals: extra.decimals, usd: extra.usd } : null;
   }
@@ -738,8 +733,8 @@ export class Pipeline {
     const meta = this.tokens.get(s.token);
     if (!meta || s.tokenAmount === 0n) return { priceUsd: null, usd: null };
     const extra = this.quotes.get(s.quote);
-    const quoteDecimals = s.quote === QUOTES.USDG ? 6 : ETH_LIKE.has(s.quote) ? 18 : (extra?.decimals ?? 18);
-    const usdPerQuote = s.quote === QUOTES.USDG ? 1 : ETH_LIKE.has(s.quote) ? this.ethUsd : (extra?.usd ?? null);
+    const quoteDecimals = s.quote === k().stable ? k().stableDecimals : k().nativeLike.has(s.quote) ? k().nativeDecimals : (extra?.decimals ?? 18);
+    const usdPerQuote = s.quote === k().stable ? 1 : k().nativeLike.has(s.quote) ? this.ethUsd : (extra?.usd ?? null);
     if (usdPerQuote == null) return { priceUsd: null, usd: null };
     const quote = Number(s.quoteAmount) / 10 ** quoteDecimals;
     const tokens = Number(s.tokenAmount) / 10 ** meta.decimals;

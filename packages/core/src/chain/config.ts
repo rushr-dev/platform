@@ -50,6 +50,8 @@ export interface ChainConfig {
   priceQuotes: Address[];
   /** Busiest native/stable v4 pools: their swaps give the on-chain native/USD price. Hookless pools first. */
   nativeUsdReferencePools: Hex[];
+  /** Native/USD prices outside this range are ignored as bad prints (default [100, 100_000], fits ETH). */
+  nativeUsdRange?: [number, number];
 
   uniswap: {
     v4: {

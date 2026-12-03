@@ -25,6 +25,9 @@ export interface ChainKit {
   wrapped: Address;
   stable: Address;
   stableDecimals: number;
+  nativeDecimals: number;
+  /** Native/USD sanity range for prices read from swaps. */
+  nativeUsdRange: [number, number];
   /** Native and its wrapped token: both priced at the native/USD rate. */
   nativeLike: Set<string>;
   /** Native, wrapped native, stable: what a quote-token's own page can trade against. */
@@ -56,6 +59,8 @@ export function chainKit(chain: ChainConfig = active): ChainKit {
     wrapped: lc(chain.wrappedNative) as Address,
     stable: lc(chain.stable.address) as Address,
     stableDecimals: chain.stable.decimals,
+    nativeDecimals: chain.nativeDecimals,
+    nativeUsdRange: chain.nativeUsdRange ?? [100, 100_000],
     nativeLike: new Set([NATIVE, lc(chain.wrappedNative)]),
     coreQuotes: new Set([NATIVE, lc(chain.wrappedNative), lc(chain.stable.address)]),
     quoteSet: new Set([...chain.priceQuotes.map(lc), ...(chain.features.stocks ? Object.values(STOCK_QUOTES).map(lc) : [])]),

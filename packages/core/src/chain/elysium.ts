@@ -83,6 +83,7 @@ export const ELYSIUM: ChainConfig = {
   stable: { address: ELYSIUM_TOKENS.USDC, symbol: 'USDC', decimals: 6 },
   priceQuotes: ['0x0000000000000000000000000000000000000000', ELYSIUM_TOKENS.WHYPE, ELYSIUM_TOKENS.USDC],
   nativeUsdReferencePools: HYPE_USD_REFERENCE_POOLS,
+  nativeUsdRange: [1, 10_000], // HYPE, not ETH
   uniswap: {
     v4: {
       poolManagers: ['0xe2e105d3f7209a9da11f83ccf3e7398a753823f1'],
