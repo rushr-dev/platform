@@ -90,6 +90,32 @@ export interface TokenSnapshot {
    * (a farm's earlier copies). Later copies don't count: the original isn't blamed for its copycats.
    */
   sameNameDeployers24h?: number;
+  /**
+   * The deployer's own moves in this token, oldest first: its buys and sells, and transfers out to other
+   * wallets (not pools, burns or the token, and not part of one of its own swaps). Optional.
+   */
+  devMoves?: DevMove[];
+}
+
+export interface DevMove {
+  kind: DevMoveKind;
+  time: number; // unix seconds
+  amount: bigint;
+}
+export type DevMoveKind = 'buy' | 'sell' | 'out';
+
+/**
+ * What the dev did last in its own token, for the trenches pill. Totals are % of total supply over the
+ * token's life; null when the dev made no move (or the creator is unknown).
+ */
+export interface DevActivity {
+  last: DevMoveKind;
+  at: number;
+  boughtPct: number;
+  soldPct: number;
+  outPct: number;
+  /** The last move was a sell and the dev holds (almost) nothing now. */
+  soldAll: boolean;
 }
 
 export interface Reason {
@@ -146,6 +172,8 @@ export interface TokenSignals {
    * The copycat factories on Robinhood Chain deploy dozens of these per hit token. Hidden by default.
    */
   spam: boolean;
+  /** The dev's latest move in its own token (see DevActivity). Optional: older rows don't have it. */
+  devActivity?: DevActivity | null;
   risk: RiskLevel;
   verdict: string;
   reasons: Reason[];
@@ -242,6 +270,24 @@ function isCopycat(s: TokenSnapshot) {
 function airdropShare(s: TokenSnapshot) {
   if (s.airdropped.length < THRESHOLDS.spamAirdroppedHolders) return 0;
   return s.airdropped.length / Math.max(s.holderCount, s.airdropped.length);
+}
+
+const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000';
+
+/** The dev's latest move and life totals; null when the creator is unknown or never moved. */
+export function devActivity(s: TokenSnapshot, devHeldPct: number): DevActivity | null {
+  const moves = s.devMoves ?? [];
+  if (!moves.length || !s.deployer || s.deployer === ZERO_ADDRESS) return null;
+  const last = moves.reduce((a, b) => (b.time >= a.time ? b : a));
+  const total = (k: DevMoveKind) => round1(pct(moves.filter((m) => m.kind === k).reduce((a, m) => a + m.amount, 0n), s.totalSupply));
+  return {
+    last: last.kind,
+    at: last.time,
+    boughtPct: total('buy'),
+    soldPct: total('sell'),
+    outPct: total('out'),
+    soldAll: last.kind === 'sell' && devHeldPct < 0.1,
+  };
 }
 
 const isPlainPool = (launchpad: string | null) => !launchpad || launchpad === 'uniswap-v4';
@@ -378,6 +424,7 @@ export function computeSignals(s: TokenSnapshot): TokenSignals {
     copycat: isCopycat(s),
     twinOrganicHolders: isCopycat(s) ? s.earlierTwin!.organicHolders : 0,
     spam: isPlainPool(s.launchpad) && airdropShare(s) >= THRESHOLDS.airdropShareFake,
+    devActivity: devActivity(s, pct(devHeld, circ)),
   };
   return { ...signals, ...judge(signals, s) };
 }

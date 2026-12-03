@@ -25,6 +25,7 @@ export async function tokenSummaries(sql: Sql, where: { addresses?: string[] } =
       (s.data->>'bundledPct')::float8 as bundled_pct, (s.data->>'snipersPct')::float8 as snipers_pct,
       (s.data->>'insidersPct')::float8 as insiders_pct, (s.data->>'freshWalletsPct')::float8 as fresh_pct,
       (s.data->>'airdroppedHolders')::int as airdropped, (s.data->>'copycat')::bool as copycat,
+      s.data->'devActivity' as dev_activity,
       (s.data->'dev'->>'serialLauncher')::bool as serial_launcher, coalesce((s.data->>'spam')::bool, false) as spam,
       -- Quote asset as a symbol (ETH, WETH, USDG, stock tokens, other coins we track).
       case t.quote when ${chainKit().native} then ${activeChain().nativeSymbol} when ${chainKit().wrapped} then ${'W' + activeChain().nativeSymbol}

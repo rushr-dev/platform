@@ -255,3 +255,33 @@ describe('tax, no-sells and launch farms', () => {
     expect(s.reasons.map((r) => r.text)).toContain('dev launched 158 tokens this week');
   });
 });
+
+describe('dev activity', () => {
+  const pctOf = (p: number) => (SUPPLY * BigInt(p)) / 100n;
+
+  it('is null when the dev never moved', () => {
+    expect(computeSignals(base()).devActivity).toBeNull();
+  });
+
+  it('is null when the creator is unknown', () => {
+    const s = computeSignals(base({ deployer: '0x0000000000000000000000000000000000000000', devMoves: [{ kind: 'sell', time: T0 + 60, amount: pctOf(5) }] }));
+    expect(s.devActivity).toBeNull();
+  });
+
+  it('reports the latest move and life totals', () => {
+    const s = computeSignals(base({
+      devMoves: [
+        { kind: 'buy', time: T0, amount: pctOf(10) },
+        { kind: 'out', time: T0 + 30, amount: pctOf(2) },
+        { kind: 'sell', time: T0 + 60, amount: pctOf(4) },
+      ],
+    }));
+    expect(s.devActivity).toEqual({ last: 'sell', at: T0 + 60, boughtPct: 10, soldPct: 4, outPct: 2, soldAll: true });
+  });
+
+  it("isn't 'sold all' while the dev still holds", () => {
+    const holders = [{ wallet: 'dev', amount: pctOf(3) }, ...base().holders];
+    const s = computeSignals(base({ holders, devMoves: [{ kind: 'sell', time: T0 + 60, amount: pctOf(4) }] }));
+    expect(s.devActivity?.soldAll).toBe(false);
+  });
+});

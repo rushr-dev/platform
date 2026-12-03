@@ -165,6 +165,21 @@ export async function loadSnapshot(
       and coalesce((s.data->>'airdroppedHolders')::int, 0) * 2 < greatest(o.holders, 1)
     order by organic desc limit 1`;
 
+  // The dev's own moves (the trenches pill): its swaps, and transfers to other wallets outside those swaps.
+  // Sends to pools, curves, hooks, burns and the token itself are part of trading or burning, not a move out.
+  const devMoves: TokenSnapshot['devMoves'] = [];
+  if (t.deployer !== ZERO) {
+    const devSwaps = await sql<{ tx: string; side: 'buy' | 'sell'; time: Date; token_amount: string }[]>`
+      select tx, side, time, token_amount from swaps where trader = ${t.deployer} and token = ${token} order by time limit 500`;
+    const notOut = [...pools, ...BURNS, token];
+    const outs = await sql<{ time: Date; amount: string }[]>`
+      select time, amount from transfers
+      where token = ${token} and "from" = ${t.deployer} and "to" <> all(${notOut})
+        and tx <> all(${devSwaps.map((d) => d.tx)}) order by block limit 500`;
+    for (const d of devSwaps) devMoves.push({ kind: d.side, time: Math.floor(d.time.getTime() / 1000), amount: BigInt(d.token_amount) });
+    for (const o of outs) devMoves.push({ kind: 'out', time: Math.floor(o.time.getTime() / 1000), amount: BigInt(o.amount) });
+  }
+
   const snapshot: TokenSnapshot = {
     address: t.address,
     symbol: t.symbol,
@@ -196,6 +211,7 @@ export async function loadSnapshot(
     tradeCounts: counts ?? { buys: 0, sells: 0 },
     contractTax: contractTax ? { buyBps: contractTax.creatorTaxBps, sellBps: contractTax.creatorTaxBps, venueFeeBps: contractTax.feeBps } : null,
     sameNameDeployers24h: farm?.n ?? 0,
+    devMoves,
   };
 
   return { snapshot, devFunder, excluded: others, contractTax };
