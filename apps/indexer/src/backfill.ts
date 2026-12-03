@@ -187,13 +187,21 @@ export class Backfiller extends DurableObject<Env> {
    * Find (wallet, token) pairs whose position disagrees with its swaps (trade count), plus pairs with
    * swaps after `sinceBlock` (live during a rebuild), and recompute them in chain order.
    */
-  async reconcilePositions(sinceBlock?: string, max = 2_000, after?: string): Promise<{ checked: number; changed: number; next: string | null }> {
+  async reconcilePositions(
+    sinceBlock?: string, max = 2_000, after?: string, windowMinutes?: number,
+  ): Promise<{ checked: number; changed: number; next: string | null }> {
     const [aw, at] = (after ?? '|').split('|');
     const { sql, rpc } = this.init();
+    // With windowMinutes, only pairs that traded in that window are checked (their full history is still
+    // counted). The cron uses it: grouping all of swaps (20M+ rows) every 15 minutes kept the database busy
+    // enough to stall the poller (3 Dec 2026). Without it (admin), every pair is checked.
+    const recent = windowMinutes
+      ? sql`and (trader, token) in (select distinct trader, token from swaps where time > now() - ${windowMinutes} * interval '1 minute')`
+      : sql``;
     const pairs = await sql<{ wallet: string; token: string }[]>`
       with s as (
         select trader as wallet, token, count(*)::int as n, max(block) as last_block from swaps
-        where usd is not null and token_amount > 0 group by 1, 2
+        where usd is not null and token_amount > 0 ${recent} group by 1, 2
       )
       select s.wallet, s.token from s left join positions p on p.wallet = s.wallet and p.token = s.token
       where (p.wallet is null or p.buys + p.sells <> s.n or (${sinceBlock ?? null}::bigint is not null and s.last_block > ${sinceBlock ?? null}::bigint))

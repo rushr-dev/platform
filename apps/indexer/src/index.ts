@@ -660,7 +660,7 @@ export default {
     // Every 15 minutes: recompute positions that drifted (history inserted out of order by backfills).
     if (new Date(event.scheduledTime).getUTCMinutes() % 15 === 9) {
       try {
-        await positionsJob(env).reconcilePositions(undefined, 500);
+        await positionsJob(env).reconcilePositions(undefined, 500, undefined, 30);
       } catch (err) {
         console.error('positions reconcile failed', err);
       }
