@@ -1,5 +1,6 @@
 'use client';
 
+import { useChain } from '@/lib/chain-context';
 import { useEffect, useMemo, useState } from 'react';
 import { erc20Abi, formatUnits, parseEther, parseUnits } from 'viem';
 import Link from 'next/link';
@@ -16,7 +17,9 @@ import { PairHeldNote } from '@/components/trade/pair-held';
  * and signing go through lib/auth (one Privy setup); settings come from /settings.
  */
 export function TradeBox({ token }: { token: TradeToken }) {
-  if (!tradingAvailable()) return null;
+  // Read-only chains (Elysium for now) show market data only: no trade UI anywhere.
+  const chain = useChain();
+  if (!tradingAvailable() || chain.readOnly) return null;
   return <TradeBoxInner token={token} />;
 }
 

@@ -1,5 +1,6 @@
 'use client';
 
+import { useChain } from '@/lib/chain-context';
 import { useMemo, useState } from 'react';
 import { parseEther } from 'viem';
 import { auth } from '@/lib/auth';
@@ -21,7 +22,9 @@ import { useKeepWarm, useQuickTrade, type TradeToken } from './use-quick-trade';
  * trade card; otherwise `amountEth`, or the quick-buy amount from settings.
  */
 export function QuickBuyButton({ token, amountEth, amountUsd, variant = 'solid' }: { token: TradeToken; amountEth?: string; amountUsd?: number; variant?: 'solid' | 'subtle' }) {
-  if (!tradingAvailable()) return null;
+  // Read-only chains (Elysium for now) show market data only: no trade UI anywhere.
+  const chain = useChain();
+  if (!tradingAvailable() || chain.readOnly) return null;
   return <QuickBuyInner token={token} amountEth={amountEth} amountUsd={amountUsd} variant={variant} />;
 }
 

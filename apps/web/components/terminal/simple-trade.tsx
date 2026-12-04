@@ -1,5 +1,6 @@
 'use client';
 
+import { useChain } from '@/lib/chain-context';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { formatUnits, parseEther, parseUnits } from 'viem';
@@ -24,7 +25,9 @@ import { SHOW_RISK } from '@/lib/risk-labels';
  * quote details sit behind the gear, next to the Pro mode switch.
  */
 export function SimpleTrade(props: { token: TradeToken; priceUsd: number | null; initialSide?: Side; onDone?: () => void; position?: LivePosition | null }) {
-  if (!tradingAvailable()) return null;
+  // Read-only chains (Elysium for now) show market data only: no trade UI anywhere.
+  const chain = useChain();
+  if (!tradingAvailable() || chain.readOnly) return null;
   return <Card {...props} />;
 }
 

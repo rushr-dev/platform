@@ -1,5 +1,6 @@
 'use client';
 
+import { useChain } from '@/lib/chain-context';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { formatUnits, parseUnits, type Address } from 'viem';
@@ -26,7 +27,9 @@ import { PairHeldNote } from '@/components/trade/pair-held';
  * broadcast, and re-read on confirmation and whenever the live feed shows a trade from this wallet.
  */
 export function TradePanel(props: { token: TradeToken; priceUsd: number | null; position: LivePosition }) {
-  if (!tradingAvailable()) return null;
+  // Read-only chains (Elysium for now) show market data only: no trade UI anywhere.
+  const chain = useChain();
+  if (!tradingAvailable() || chain.readOnly) return null;
   return <Panel {...props} />;
 }
 
