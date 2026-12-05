@@ -5,7 +5,10 @@ import { BURN_ADDRESSES_COMMON, type ChainConfig, type Launchpad } from './confi
  * Elysium (Kinetiq's L2 settling to HyperEVM), chain id 99901. Arbitrum Orbit (Nitro), gas token HYPE.
  * Chain facts from Kinetiq's docs (elysium.kinetiq.xyz/docs/connecting-to-elysium, /docs/contract-addresses);
  * every DEX and launchpad address below was confirmed on-chain on 2026-11-30.
- * Read-only for now: Rushr indexes Elysium but does not route trades here yet (features.trading = false).
+ * Trading on Elysium goes through Uniswap's official Universal Router v2.1.2 (developers.uniswap.org/deployments.json,
+ * 'labs-supported', checked 2026-12-05: same bytecode as Robinhood Chain's v2.1.2, with Elysium's PoolManager and WHYPE
+ * compiled in). Trades are built by @rushr/trade (TRADE_CHAINS) and verified by the home indexer's ledger, so the Elysium
+ * indexer itself keeps features.trading off: that flag runs the trade backend (ledger sweep, X calls) in this worker.
  */
 
 export const ELYSIUM_TOKENS = {
@@ -96,6 +99,8 @@ export const ELYSIUM: ChainConfig = {
     v4: {
       poolManagers: ['0xe2e105d3f7209a9da11f83ccf3e7398a753823f1'],
       positionManager: '0x1d1c51b9d07fd27d36412a2b66cc23d19eb3e518', // "Uniswap v4 Positions NFT"
+      universalRouter: '0xa13f7611115752deb2b13813bdde16a5073e4b45', // Uniswap's UniversalRouter v2.1.2
+      quoter: '0x379f556c5a748bd7cc9baf0f7a344094ac1814f5', // Uniswap's V4Quoter
     },
     v3Factories: ['0x29cd8852ff040cfe74fb20277a121ed1293afb41'], // factory() of the busiest USDC v3 pool; venue unconfirmed
     v2Factories: [],

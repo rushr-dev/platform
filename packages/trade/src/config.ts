@@ -1,5 +1,5 @@
 import { getAddress, isAddress, type Address } from 'viem';
-import { TRADE_ADDRESSES } from './addresses';
+import { setTradeAddresses, tradeChainOf } from './addresses';
 import { TradeError } from './errors';
 
 /**
@@ -20,6 +20,24 @@ export const RUSHR_TREASURY: Address = '0x2Ae062C61A757b66D3039154a6e965aa48Cd75
  * fee audits and the transparency totals accept them too. The first one was a single EOA (2026-11-12 to 2026-11-16).
  */
 export const LEGACY_TREASURIES: readonly Address[] = ['0x447a590b70cd55Cc6B62CEaf79D4c6c09A955E40'];
+
+/**
+ * Elysium's fee treasury (decided 2026-12-05): a temporary single EOA, the founders' former Robinhood treasury key,
+ * until a Safe is set up on Elysium. It also pays the weekly HYPE cashback. Known risk: one key.
+ */
+export const ELYSIUM_TREASURY: Address = '0x447a590b70cd55Cc6B62CEaf79D4c6c09A955E40';
+
+/** Fee treasury per chain, and the earlier ones whose fees still count in audits. */
+export const TREASURIES: Readonly<Record<number, { current: Address; legacy: readonly Address[] }>> = {
+  4663: { current: RUSHR_TREASURY, legacy: LEGACY_TREASURIES },
+  99901: { current: ELYSIUM_TREASURY, legacy: [] },
+};
+
+/** A chain's fee treasury (current first, then legacy). */
+export const treasuriesOf = (chainId: number): Address[] => {
+  const t = TREASURIES[chainId];
+  return t ? [t.current, ...t.legacy] : [];
+};
 
 /** Kept for tests and forks: a config using it is refused by `assertSignable`. */
 export const PLACEHOLDER_FEE_RECIPIENT: Address = '0x000000000000000000000000000000000000fee1';
@@ -97,21 +115,42 @@ export interface TradeConfig {
   deadlineSeconds: number;
 }
 
-export const DEFAULT_TRADE_CONFIG: TradeConfig = {
+/** The trade config for a chain: same fee rules everywhere, that chain's treasury and Universal Router. */
+export function tradeConfigFor(chainId: number): TradeConfig {
+  const chain = tradeChainOf(chainId);
+  const treasury = TREASURIES[chainId]?.current;
+  if (!treasury) throw new Error(`no fee treasury for chain ${chainId}`);
+  return { ...BASE_TRADE_CONFIG, feeRecipient: treasury, universalRouter: chain.universalRouter };
+}
+
+const BASE_TRADE_CONFIG: Omit<TradeConfig, 'feeRecipient' | 'universalRouter'> = {
   feeBps: STANDARD_FEE_BPS,
   referralDiscountBps: 1_000,
   referrerShareBps: 2_000,
   cashbackShareBps: CASHBACK_SHARE_BPS,
   holderTiers: HOLDER_TIERS,
   rushrToken: RUSHR_TOKEN,
-  feeRecipient: RUSHR_TREASURY,
-  universalRouter: TRADE_ADDRESSES.universalRouter,
   ponsRouter: null,
   rushrRouter: null,
   rushrRouterAudited: false,
   defaultSlippageBps: 100,
   deadlineSeconds: 300,
 };
+
+/**
+ * The active chain's trade config (Robinhood Chain unless `setTradeChain` was called). A live binding, like
+ * TRADE_ADDRESSES.
+ */
+export let DEFAULT_TRADE_CONFIG: TradeConfig = tradeConfigFor(4663);
+
+/**
+ * Switch the package to a chain: TRADE_ADDRESSES and DEFAULT_TRADE_CONFIG follow. For apps that trade on one chain at
+ * a time (the web app, per page load). Code that handles several chains at once passes the chain explicitly.
+ */
+export function setTradeChain(chainId: number): void {
+  setTradeAddresses(chainId);
+  DEFAULT_TRADE_CONFIG = tradeConfigFor(chainId);
+}
 
 export function resolveConfig(partial: Partial<TradeConfig> = {}): TradeConfig {
   const cfg = { ...DEFAULT_TRADE_CONFIG, ...partial };

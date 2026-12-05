@@ -10,7 +10,8 @@ import type { PathHop, Pool, Quote, SwapRequest, V2Pool, V3Pool, V4Pool } from '
 import type { TradeConfig } from './config';
 import { minOut, sellMinimums, splitBuyInput, splitSellOutput, type FeeBreakdown } from './fees';
 import { cashbackOf, effectiveFeeBps, referrerAccrual, savedBetween } from './referral';
-import { launchpadForHook, STOCK_QUOTES } from '@rushr/core/chain/robinhood';
+import { STOCK_QUOTES } from '@rushr/core/chain/robinhood';
+import { getChain, launchpadForHookOn } from '@rushr/core/chain/index';
 
 /**
  * ETH routes to and from a "pair token": an ERC-20 that a token is priced in instead of ETH (a PONS curve
@@ -239,10 +240,9 @@ export function planPairSwap(p: PairSwapPlan): EncodedCommand[] {
 
 // ---- pair token metadata and receipts -------------------------------------------------------------
 
-const KNOWN_SYMBOLS: Record<string, string> = {
-  [TRADE_ADDRESSES.usdg]: 'USDG',
-  ...Object.fromEntries(Object.entries(STOCK_QUOTES).map(([sym, a]) => [a.toLowerCase(), sym])),
-};
+const STOCK_SYMBOLS: Record<string, string> = Object.fromEntries(Object.entries(STOCK_QUOTES).map(([sym, a]) => [a.toLowerCase(), sym]));
+/** Known symbols for pair tokens: the active chain's stablecoin and Robinhood's stock tokens. */
+const knownSymbol = (a: string): string | undefined => (a === TRADE_ADDRESSES.usdg ? TRADE_ADDRESSES.stableSymbol : STOCK_SYMBOLS[a]);
 const metaCache = new Map<string, Promise<{ symbol: string; decimals: number }>>();
 
 /** Symbol and decimals of a pair token (cached per address; falls back to "pair token", 18). */
@@ -251,7 +251,7 @@ export function pairTokenMeta(client: PublicClient, token: Address): Promise<{ s
   let p = metaCache.get(k);
   if (!p) {
     p = Promise.all([
-      client.readContract({ address: k, abi: erc20Abi, functionName: 'symbol' }).catch(() => KNOWN_SYMBOLS[k] ?? 'pair token'),
+      client.readContract({ address: k, abi: erc20Abi, functionName: 'symbol' }).catch(() => knownSymbol(k) ?? 'pair token'),
       client.readContract({ address: k, abi: erc20Abi, functionName: 'decimals' }).catch(() => 18),
     ]).then(([symbol, decimals]) => ({ symbol: String(symbol).slice(0, 16), decimals: Number(decimals) }));
     metaCache.set(k, p);
@@ -327,18 +327,19 @@ export function reversePath(path: readonly PathHop[]): PathHop[] {
   return [...path].reverse().map((h) => ({ pool: h.pool, tokenIn: h.tokenOut, tokenOut: h.tokenIn }));
 }
 
-const ETH_SIDE = new Set<string>([TRADE_ADDRESSES.eth, TRADE_ADDRESSES.weth]);
+/** Native or wrapped native on the active chain. */
+const isEthSide = (a: string) => a === TRADE_ADDRESSES.eth || a === TRADE_ADDRESSES.weth;
 
 /** API rows of the token's pools priced in another token (not ETH/WETH), busiest first. */
 export function pairQuotedRows(rows: readonly ApiPoolRow[] | null | undefined): ApiPoolRow[] {
-  return (rows ?? []).filter((r) => (r.version === 'v4' || (r.version === 'v3' && r.dex === 'uniswap')) && !!r.quote && !ETH_SIDE.has(lc(r.quote)));
+  return (rows ?? []).filter((r) => (r.version === 'v4' || (r.version === 'v3' && r.dex === 'uniswap')) && !!r.quote && !isEthSide(lc(r.quote)));
 }
 
 /** True when the API's busiest Uniswap pool for the token is priced in another token: worth quoting a path. */
 export function busiestIsPairQuoted(rows: readonly ApiPoolRow[] | null | undefined): boolean {
   const uni = (rows ?? []).filter((r) => r.version === 'v4' || (r.version === 'v3' && r.dex === 'uniswap'));
   const top = [...uni].sort((a, b) => (b.volume_24h_usd ?? 0) - (a.volume_24h_usd ?? 0))[0];
-  return !!top && !!top.quote && !ETH_SIDE.has(lc(top.quote));
+  return !!top && !!top.quote && !isEthSide(lc(top.quote));
 }
 
 /**
@@ -361,7 +362,7 @@ export async function pairQuotedPools(client: PublicClient, token: Address, rows
         const key = { currency0: lc(k.currency0), currency1: lc(k.currency1), fee: k.fee, tickSpacing: k.tickSpacing, hooks: lc(k.hooks ?? zeroAddress) };
         if (v4PoolId(key) !== (r.pool.toLowerCase() as Hex)) continue;
         if (![key.currency0, key.currency1].includes(t) || ![key.currency0, key.currency1].includes(quote)) continue;
-        const launchpad = key.hooks === zeroAddress ? null : launchpadForHook(key.hooks);
+        const launchpad = key.hooks === zeroAddress ? null : launchpadForHookOn(getChain(TRADE_ADDRESSES.chainId), key.hooks);
         if (key.hooks !== zeroAddress && !launchpad) continue; // unknown hooks may do anything
         const [sqrtPriceX96, , , lpFee] = await client.readContract({ address: TRADE_ADDRESSES.v4.stateView, abi: v4StateViewAbi, functionName: 'getSlot0', args: [v4PoolId(key)] });
         if (sqrtPriceX96 === 0n) continue;
@@ -442,7 +443,7 @@ export async function quotePath(client: PublicClient, req: SwapRequest, cfg: Tra
   const path: PathHop[] = parts.hops.map((h) => ({ pool: h.pool, tokenIn: h.tokenIn, tokenOut: h.tokenOut }));
   const impact = pathImpactBps(parts.hops.map((h) => ({ spotOut: h.spotOut, out: h.amountOut, venueFeeBps: h.pool.venueFeeBps })));
   const tp = parts.tokenPool;
-  const label = `${pathLabel(parts.hops)} (through ${KNOWN_SYMBOLS[tp.quote] ?? 'the token it trades against'})`;
+  const label = `${pathLabel(parts.hops)} (through ${knownSymbol(tp.quote) ?? 'the token it trades against'})`;
   const fee = (amount: bigint, basis: bigint): FeeBreakdown => ({
     side: req.side,
     feeToken: TRADE_ADDRESSES.eth,

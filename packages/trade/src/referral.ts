@@ -1,3 +1,4 @@
+import { TRADE_ADDRESSES } from './addresses';
 import type { Address, Hex } from 'viem';
 import type { TradeConfig } from './config';
 import { BPS } from './fees';
@@ -80,7 +81,7 @@ export function draftTradeRecord(q: Quote, cfg: TradeConfig, router: Address, no
   const ref = q.request.referral ?? null;
   return {
     status: 'quoted',
-    chainId: 4663,
+    chainId: TRADE_ADDRESSES.chainId,
     txHash: null,
     blockNumber: null,
     timestamp: now,

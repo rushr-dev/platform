@@ -85,10 +85,8 @@ export interface Guard {
   message: string;
 }
 
-const QUOTE_NAMES: Record<string, string> = {
-  [TRADE_ADDRESSES.usdg.toLowerCase()]: 'USDG',
-  ...Object.fromEntries(Object.entries(STOCK_QUOTES).map(([sym, a]) => [a.toLowerCase(), sym])),
-};
+const STOCK_NAMES: Record<string, string> = Object.fromEntries(Object.entries(STOCK_QUOTES).map(([sym, a]) => [a.toLowerCase(), sym]));
+const quoteName = (a: string) => (a === TRADE_ADDRESSES.usdg.toLowerCase() ? TRADE_ADDRESSES.stableSymbol : STOCK_NAMES[a]);
 
 /**
  * The token only trades against another asset (Doppler pairs many launches with USDG or a stock token, a
@@ -99,8 +97,9 @@ export function nonEthQuoteGuard(rows: ApiPoolRow[] | null | undefined): Guard |
   const eth = new Set([TRADE_ADDRESSES.eth.toLowerCase(), TRADE_ADDRESSES.weth.toLowerCase()]);
   const other = (rows ?? []).map((r) => r.quote?.toLowerCase()).filter((q): q is string => !!q && !eth.has(q));
   if (!other.length) return null;
-  const name = QUOTE_NAMES[other[0]!] ?? 'another token';
-  return { code: 'NON_ETH_QUOTE', message: `This token trades against ${name}, not ETH, and no route from ETH through ${name} quoted for this amount right now.` };
+  const name = quoteName(other[0]!) ?? 'another token';
+  const native = TRADE_ADDRESSES.nativeSymbol;
+  return { code: 'NON_ETH_QUOTE', message: `This token trades against ${name}, not ${native}, and no route from ${native} through ${name} quoted for this amount right now.` };
 }
 
 /**
@@ -261,12 +260,12 @@ export function quickApprovalCalls(token: Address, a: { erc20ToPermit2: bigint; 
   if (!a) return [];
   const out: WalletCall[] = [];
   if (a.erc20ToPermit2 < amount)
-    out.push({ label: 'approve token for Permit2', chainId: 4663, to: token, value: 0n, gas: FALLBACK_GAS.approve, data: encodeFunctionData({ abi: erc20Abi, functionName: 'approve', args: [TRADE_ADDRESSES.permit2, maxUint256] }) });
+    out.push({ label: 'approve token for Permit2', chainId: TRADE_ADDRESSES.chainId, to: token, value: 0n, gas: FALLBACK_GAS.approve, data: encodeFunctionData({ abi: erc20Abi, functionName: 'approve', args: [TRADE_ADDRESSES.permit2, maxUint256] }) });
   // Renew a day early so a pre-approval made at buy time is still valid when the user sells.
   if (a.permit2Amount < amount || a.permit2Expiration <= nowS + 86_400)
     out.push({
       label: 'allow Universal Router in Permit2',
-      chainId: 4663,
+      chainId: TRADE_ADDRESSES.chainId,
       to: TRADE_ADDRESSES.permit2,
       value: 0n,
       gas: FALLBACK_GAS.permit2,
@@ -367,7 +366,7 @@ export async function prepareQuickTrade(client: PublicClient, req: QuickTradeReq
   const built = buildSwap(quote, cfg, { now: nowS });
   const approvals = quickApprovalCalls(req.token, allowances, req.side === 'sell' ? req.amountIn : PREAPPROVE_MIN, nowS, cfg);
   if (req.side === 'sell') calls.push(...approvals);
-  calls.push({ label: 'swap', chainId: 4663, to: built.tx.to, data: built.tx.data, value: built.tx.value, gas: quote.path ? PATH_SWAP_GAS : (SWAP_GAS_FLOOR[quote.pool.venue] ?? FALLBACK_GAS.swap) });
+  calls.push({ label: 'swap', chainId: TRADE_ADDRESSES.chainId, to: built.tx.to, data: built.tx.data, value: built.tx.value, gas: quote.path ? PATH_SWAP_GAS : (SWAP_GAS_FLOOR[quote.pool.venue] ?? FALLBACK_GAS.swap) });
   const sellApprovals = req.side === 'buy' && allowances ? approvals : [];
 
   // 4. Guards.
@@ -530,7 +529,7 @@ async function prepareCurveTrade(
   const graduating = quote.expectedRefund > 0n;
   const approve = (): WalletCall => ({
     label: 'approve token for the curve',
-    chainId: 4663,
+    chainId: TRADE_ADDRESSES.chainId,
     to: req.token,
     value: 0n,
     gas: CURVE_GAS.approve,
@@ -540,9 +539,9 @@ async function prepareCurveTrade(
   if (req.side === 'sell' && (allowance ?? 0n) < req.amountIn) calls.push(approve());
   calls.push(
     req.side === 'buy'
-      ? { label: 'swap', chainId: 4663, to: curve.curve, value: req.amountIn, gas: graduating ? CURVE_GAS.graduatingBuy : CURVE_GAS.buy, data: encodeFunctionData({ abi: ponsCurveAbi, functionName: 'buy', args: [req.amountIn, quote.minAmountOut, req.trader] }) }
+      ? { label: 'swap', chainId: TRADE_ADDRESSES.chainId, to: curve.curve, value: req.amountIn, gas: graduating ? CURVE_GAS.graduatingBuy : CURVE_GAS.buy, data: encodeFunctionData({ abi: ponsCurveAbi, functionName: 'buy', args: [req.amountIn, quote.minAmountOut, req.trader] }) }
       : // The curve checks what IT pays out (before our follow-up fee): the gross minimum.
-        { label: 'swap', chainId: 4663, to: curve.curve, value: 0n, gas: CURVE_GAS.sell, data: encodeFunctionData({ abi: ponsCurveAbi, functionName: 'sell', args: [req.amountIn, quote.minGrossOut, req.trader] }) },
+        { label: 'swap', chainId: TRADE_ADDRESSES.chainId, to: curve.curve, value: 0n, gas: CURVE_GAS.sell, data: encodeFunctionData({ abi: ponsCurveAbi, functionName: 'sell', args: [req.amountIn, quote.minGrossOut, req.trader] }) },
   );
   // After a buy, approving the curve now makes the later sell a single transaction.
   const sellApprovals = req.side === 'buy' && allowance !== null && allowance < PREAPPROVE_MIN ? [approve()] : [];
@@ -625,10 +624,10 @@ async function prepareQHooksTrade(
   const calls: WalletCall[] = [];
   if (req.side === 'buy') {
     const wrap = req.amountIn > wethBal ? req.amountIn - wethBal : 0n;
-    if (wrap > 0n) calls.push({ label: 'wrap ETH', chainId: 4663, to: TRADE_ADDRESSES.weth, data: wrapEthData(), value: wrap, gas: QHOOKS_GAS.wrap });
+    if (wrap > 0n) calls.push({ label: 'wrap ETH', chainId: TRADE_ADDRESSES.chainId, to: TRADE_ADDRESSES.weth, data: wrapEthData(), value: wrap, gas: QHOOKS_GAS.wrap });
   }
-  if (prep.approval) calls.push({ label: 'approve for QHooks', chainId: 4663, to: prep.approval.to, data: prep.approval.data, value: 0n, gas: QHOOKS_GAS.approve });
-  calls.push({ label: 'swap', chainId: 4663, to: QHOOKS_FEE_ROUTER, data: prep.swap.data, value: 0n, gas: bigMax(QHOOKS_GAS.swap, prep.gasEstimate ? (prep.gasEstimate * 15n) / 10n : 0n) });
+  if (prep.approval) calls.push({ label: 'approve for QHooks', chainId: TRADE_ADDRESSES.chainId, to: prep.approval.to, data: prep.approval.data, value: 0n, gas: QHOOKS_GAS.approve });
+  calls.push({ label: 'swap', chainId: TRADE_ADDRESSES.chainId, to: QHOOKS_FEE_ROUTER, data: prep.swap.data, value: 0n, gas: bigMax(QHOOKS_GAS.swap, prep.gasEstimate ? (prep.gasEstimate * 15n) / 10n : 0n) });
 
   const gasCostWei = calls.reduce((s, c) => s + c.gas, 0n) * gasPrice * 2n;
   // Buys spend ETH (wrapped here) plus any WETH already held; the guard sees both.

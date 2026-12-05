@@ -13,7 +13,8 @@ import { sortCurrencies, v4PoolId, V4_DYNAMIC_FEE_FLAG } from './math';
 import type { Pool, PonsPool, QuoteAsset, V2Pool, V3Pool, V4Pool, Venue } from './types';
 import type { PoolKey } from './universal-router';
 import { hintsFromApiPools, type ApiPoolRow } from './api-pools';
-import { ABIS, launchpadForHook } from '@rushr/core/chain/robinhood';
+import { ABIS } from '@rushr/core/chain/robinhood';
+import { getChain, launchpadForHookOn } from '@rushr/core/chain/index';
 
 /** PONS v2 migration hook (packages/core registry, launchpad "pons"). */
 const PONS_V4_HOOK: Address = '0xe5e702641ea86f4ae6cc3cdaed2b886f976be044';
@@ -77,7 +78,8 @@ function v4FeeLabel(fee: number, lpFee: number | null): { bps: number; label: st
  */
 export async function discoverPools(client: PublicClient, tokenIn: Address, opts: DiscoverOptions): Promise<Pool[]> {
   const token = lc(tokenIn);
-  const venues = new Set<Venue>(opts.venues ?? ['uniswap-v4', 'uniswap-v3', 'uniswap-v2', 'pons-curve']);
+  // Only venues the active chain supports (Elysium: v4 only), narrowed further by opts.venues.
+  const venues = new Set<Venue>((opts.venues ?? ['uniswap-v4', 'uniswap-v3', 'uniswap-v2', 'pons-curve']).filter((v) => (TRADE_ADDRESSES.venues as readonly string[]).includes(v)));
   const quotes = poolQuotesFor(opts.quoteAsset);
   const erc20Quotes = quotes.filter((q) => q !== zeroAddress);
   const out: Pool[] = [];
@@ -206,7 +208,7 @@ async function discoverV4(client: PublicClient, token: Address, quotes: Address[
   // A graduated PONS token always lands in the same v4 pool shape: native ETH / token, fee 0, tick spacing 200,
   // the PONS v2 hook. Checked on-chain for every token, so a sell or buy right after migration finds the pool
   // even when the API's pool list is missing, slow or rate-limited. Not initialized -> dropped by getSlot0 below.
-  if (quotes.map(lc).includes(zeroAddress)) {
+  if (TRADE_ADDRESSES.venues.includes('pons-curve') && quotes.map(lc).includes(zeroAddress)) {
     const [c0, c1] = sortCurrencies(zeroAddress, token);
     add({ currency0: c0, currency1: c1, fee: 0, tickSpacing: 200, hooks: PONS_V4_HOOK });
   }
@@ -223,7 +225,7 @@ async function discoverV4(client: PublicClient, token: Address, quotes: Address[
         const [sqrtPriceX96, , , lpFee] = await client.readContract({ address: TRADE_ADDRESSES.v4.stateView, abi: v4StateViewAbi, functionName: 'getSlot0', args: [id] });
         if (sqrtPriceX96 === 0n) return null;
         const fee = v4FeeLabel(key.fee, lpFee);
-        const launchpad = key.hooks === zeroAddress ? null : launchpadForHook(key.hooks);
+        const launchpad = key.hooks === zeroAddress ? null : launchpadForHookOn(getChain(TRADE_ADDRESSES.chainId), key.hooks);
         const quote = key.currency0 === token ? key.currency1 : key.currency0;
         return {
           venue: 'uniswap-v4',

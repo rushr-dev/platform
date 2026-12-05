@@ -1,5 +1,5 @@
 import { decodeAbiParameters, decodeFunctionData, getAddress, type Address, type Hex } from 'viem';
-import { TRADE_ADDRESSES } from './addresses';
+import { TRADE_ADDRESSES, type TradeChain } from './addresses';
 import { Command, universalRouterAbi } from './universal-router';
 
 /**
@@ -37,6 +37,8 @@ export interface FeeCommand {
 }
 
 export interface FeeAuditInput {
+  /** The chain the trade ran on (default: the active trade chain). The indexer audits both chains, so it passes this. */
+  chain?: TradeChain;
   hash: Hex;
   from: Address;
   to: Address | null;
@@ -130,8 +132,9 @@ const bpsOf = (fee: bigint, notional: bigint) => (notional > 0n ? Math.round((Nu
 
 export function auditFee(x: FeeAuditInput): FeeAudit {
   const flags: string[] = [];
-  const ur = x.universalRouter ?? TRADE_ADDRESSES.universalRouter;
-  const usdg = TRADE_ADDRESSES.usdg;
+  const chain = x.chain ?? TRADE_ADDRESSES;
+  const ur = x.universalRouter ?? chain.universalRouter;
+  const usdg = chain.usdg;
   const base: FeeAudit = { hash: x.hash, trader: x.from, side: null, quoteAsset: null, notional: null, received: {}, fee: 0n, feeBps: null, expectedBps: null, calldataBps: null, commands: [], flags };
   if (x.status !== 'success') {
     flags.push('reverted');
@@ -161,7 +164,7 @@ export function auditFee(x: FeeAuditInput): FeeAudit {
   }
   const expectedKey = quoteAsset === 'ETH' ? 'ETH' : getAddress(usdg);
   base.fee = base.received[expectedKey] ?? 0n;
-  for (const k of Object.keys(base.received)) if (k !== expectedKey) flags.push(`fee_wrong_asset_${k === getAddress(TRADE_ADDRESSES.weth) ? 'WETH' : k}`);
+  for (const k of Object.keys(base.received)) if (k !== expectedKey) flags.push(`fee_wrong_asset_${k === getAddress(chain.weth) ? 'WETH' : k}`);
 
   // Notional on the quote side (same definition as the ledger: buys = input, sells = net out + fee).
   if (quoteAsset === 'ETH') {

@@ -1,5 +1,6 @@
 import { erc20Abi, type Address, type PublicClient } from 'viem';
 import type { TradeConfig } from './config';
+import { TRADE_ADDRESSES } from './addresses';
 
 /**
  * $RUSHR holder discount: the trading wallet's $RUSHR balance picks a tier (`cfg.holderTiers`), and the tier's
@@ -11,6 +12,18 @@ export function holderDiscountBps(cfg: Pick<TradeConfig, 'holderTiers'>, balance
   let best = 0;
   for (const t of cfg.holderTiers) if (balance >= t.min && t.discountBps > best) best = t.discountBps;
   return best;
+}
+
+/** $RUSHR lives on Robinhood Chain; trades on other chains still get the discount for the same wallet address. */
+export const RUSHR_CHAIN_ID = 4663;
+let rushrChainClient: PublicClient | null = null;
+
+/**
+ * A Robinhood Chain client for reading $RUSHR balances while the active trade chain is another one (Elysium).
+ * Without it, trades on other chains get no holder discount (never a wrong one).
+ */
+export function setRushrChainClient(client: PublicClient | null): void {
+  rushrChainClient = client;
 }
 
 const TTL_MS = 60_000;
@@ -27,7 +40,9 @@ export async function readHolderDiscountBps(client: PublicClient, trader: Addres
   const hit = cache.get(key);
   if (hit && now - hit.at < TTL_MS) return hit.bps;
   try {
-    const balance = await client.readContract({ address: cfg.rushrToken, abi: erc20Abi, functionName: 'balanceOf', args: [trader] });
+    const reader = TRADE_ADDRESSES.chainId === RUSHR_CHAIN_ID ? client : rushrChainClient;
+    if (!reader) return 0;
+    const balance = await reader.readContract({ address: cfg.rushrToken, abi: erc20Abi, functionName: 'balanceOf', args: [trader] });
     const bps = holderDiscountBps(cfg, balance);
     cache.set(key, { at: now, bps });
     return bps;

@@ -7,8 +7,9 @@ import { cmd, encodeExecute, encodeV3Path, OPEN_DELTA, v4, type EncodedCommand, 
 import type { Approval, BuiltSwap, Quote } from './types';
 import { planPairSwap } from './pair-route';
 
-const ETH = TRADE_ADDRESSES.eth;
-const WETH = TRADE_ADDRESSES.weth;
+/** The active chain's native (0x0) and wrapped-native addresses, read per call (setTradeChain can switch them). */
+const ETH_ = () => TRADE_ADDRESSES.eth;
+const WETH_ = () => TRADE_ADDRESSES.weth;
 
 export interface BuildOptions {
   /** Unix seconds; default now + cfg.deadlineSeconds. */
@@ -42,14 +43,14 @@ export function planUniversalRouter(q: Quote, cfg: TradeConfig): EncodedCommand[
     // 1. Fee from the input.
     if (q.fee.feeAmount > 0n) {
       if (isUsdg) out.push(cmd.permit2TransferFrom(TRADE_ADDRESSES.usdg, treasury, q.fee.feeAmount));
-      else out.push(cmd.transfer(ETH, treasury, q.fee.feeAmount));
+      else out.push(cmd.transfer(ETH_(), treasury, q.fee.feeAmount));
     }
     const amount = q.swapAmountIn;
     // 2. Swap the rest; output straight to the user (UR_MSG_SENDER) with the slippage minimum.
     switch (pool.venue) {
       case 'uniswap-v4': {
         // Fund the router with the input first (wrap ETH / pull USDG), then settle from the router's balance.
-        if (pool.quote === WETH) out.push(cmd.wrapEth(UR_ADDRESS_THIS, amount));
+        if (pool.quote === WETH_()) out.push(cmd.wrapEth(UR_ADDRESS_THIS, amount));
         if (isUsdg) out.push(cmd.permit2TransferFrom(TRADE_ADDRESSES.usdg, UR_ADDRESS_THIS, amount));
         const zeroForOne = pool.key.currency0 === pool.quote;
         out.push(
@@ -94,8 +95,8 @@ export function planUniversalRouter(q: Quote, cfg: TradeConfig): EncodedCommand[
       out.push(cmd.v2SwapExactIn(UR_ADDRESS_THIS, amount, q.minGrossOut, [pool.token, pool.quote], true));
       break;
   }
-  const payToken = isUsdg ? TRADE_ADDRESSES.usdg : ETH;
-  if (pool.quote === WETH) out.push(cmd.unwrapWeth(UR_ADDRESS_THIS, q.minGrossOut));
+  const payToken = isUsdg ? TRADE_ADDRESSES.usdg : ETH_();
+  if (pool.quote === WETH_()) out.push(cmd.unwrapWeth(UR_ADDRESS_THIS, q.minGrossOut));
   if (q.fee.feeBps > 0) out.push(cmd.payPortion(payToken, treasury, q.fee.feeBps));
   out.push(cmd.sweep(payToken, UR_MSG_SENDER, q.minAmountOut));
   return out;

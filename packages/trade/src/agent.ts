@@ -1,3 +1,4 @@
+import { TRADE_ADDRESSES } from './addresses';
 import type { Address, Hex, PublicClient } from 'viem';
 import { buildSwap, type BuildOptions } from './build';
 import { assertSignable, resolveConfig, type TradeConfig } from './config';
@@ -83,7 +84,7 @@ export async function prepareSwap(client: PublicClient, req: SwapRequest, opts: 
   return {
     quote: route.best,
     alternatives: route.quotes.filter((q) => q !== route.best),
-    tx: { chainId: 4663, ...built.tx },
+    tx: { chainId: TRADE_ADDRESSES.chainId, ...built.tx },
     approvals: built.approvals,
     commands: built.commands.map((c) => c.label),
     deadline: built.deadline,

@@ -1,4 +1,4 @@
-import { encodeFunctionData, erc20Abi, getAddress, type Address } from 'viem';
+import { encodeFunctionData, erc20Abi, getAddress, parseAbi, type Address } from 'viem';
 
 /**
  * Cashback payouts (decided 2026-11-25). Each confirmed trade accrues the trader's cashback in the trade ledger
@@ -18,6 +18,36 @@ export const CASHBACK_MIN: Record<string, bigint> = {
   [NATIVE_FEE_TOKEN]: 10n ** 13n,
   '0x5fc5360d0400a0fd4f2af552add042d716f1d168': 10_000n,
 };
+
+/**
+ * Minimums per chain. Elysium (99901): 0.001 HYPE (well under a dollar) and 0.01 USDC. Fee token 0x0 is the chain's
+ * native token, so a minimum only means something with its chain.
+ */
+export const CASHBACK_MIN_BY_CHAIN: Record<number, Record<string, bigint>> = {
+  4663: CASHBACK_MIN,
+  99901: {
+    [NATIVE_FEE_TOKEN]: 10n ** 15n,
+    '0xb47c4c8f73f009cc0c0d3f92b388d13e293f0b65': 10_000n,
+  },
+};
+
+/** Multicall3 (same address on both chains). Elysium's treasury is a plain wallet: one aggregate3Value call pays a batch. */
+export const MULTICALL3: Address = '0xcA11bde05977b3631167028862bE2a173976CA11';
+const multicall3Abi = parseAbi(['struct Call3Value { address target; bool allowFailure; uint256 value; bytes callData; }', 'function aggregate3Value(Call3Value[] calls) payable returns ((bool success, bytes returnData)[])']);
+
+/**
+ * One transaction paying a whole native-token batch from a plain wallet (Elysium's treasury EOA): Multicall3
+ * forwards each payout as a value transfer, and the whole call reverts if any transfer fails (allowFailure false).
+ */
+export function nativeBatchTx(payouts: Owed[]): { to: Address; value: string; data: `0x${string}` } {
+  if (payouts.some((p) => p.feeToken.toLowerCase() !== NATIVE_FEE_TOKEN)) throw new Error('nativeBatchTx pays native-token payouts only');
+  const calls = payouts.map((p) => ({ target: getAddress(p.wallet), allowFailure: false, value: p.owed, callData: '0x' as const }));
+  return {
+    to: MULTICALL3,
+    value: payouts.reduce((a, p) => a + p.owed, 0n).toString(),
+    data: encodeFunctionData({ abi: multicall3Abi, functionName: 'aggregate3Value', args: [calls] }),
+  };
+}
 
 /** Cashback is paid weekly on this day (UTC, 0 = Sunday), from the treasury Safe. */
 export const CASHBACK_PAYOUT_WEEKDAY = 0;

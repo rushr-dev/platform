@@ -50,3 +50,27 @@ describe('cashback', () => {
     expect(call).toMatchObject({ functionName: 'transfer', args: [expect.stringMatching(/^0xa11ce0+1$/i), 3_000_000n] });
   });
 });
+
+describe('Elysium native batch (one Multicall3 call from the treasury wallet)', () => {
+  it('pays every payout as a value transfer and sends the total', async () => {
+    const { nativeBatchTx, MULTICALL3, CASHBACK_MIN_BY_CHAIN } = await import('../src/cashback');
+    const { decodeFunctionData, parseAbi } = await import('viem');
+    const a = '0x1111111111111111111111111111111111111111';
+    const b = '0x2222222222222222222222222222222222222222';
+    const tx = nativeBatchTx([
+      { wallet: a, feeToken: '0x0000000000000000000000000000000000000000', owed: 5n * 10n ** 15n },
+      { wallet: b, feeToken: '0x0000000000000000000000000000000000000000', owed: 2n * 10n ** 15n },
+    ]);
+    expect(tx.to).toBe(MULTICALL3);
+    expect(tx.value).toBe((7n * 10n ** 15n).toString());
+    const abi = parseAbi(['struct Call3Value { address target; bool allowFailure; uint256 value; bytes callData; }', 'function aggregate3Value(Call3Value[] calls) payable returns ((bool success, bytes returnData)[])']);
+    const { args } = decodeFunctionData({ abi, data: tx.data });
+    expect(args[0].map((c) => [c.target.toLowerCase(), c.value, c.allowFailure])).toEqual([[a, 5n * 10n ** 15n, false], [b, 2n * 10n ** 15n, false]]);
+    expect(CASHBACK_MIN_BY_CHAIN[99901]!['0x0000000000000000000000000000000000000000']).toBe(10n ** 15n);
+  });
+
+  it('refuses token payouts', async () => {
+    const { nativeBatchTx } = await import('../src/cashback');
+    expect(() => nativeBatchTx([{ wallet: '0x1111111111111111111111111111111111111111', feeToken: '0xb47c4c8f73f009cc0c0d3f92b388d13e293f0b65', owed: 1n }])).toThrow();
+  });
+});
