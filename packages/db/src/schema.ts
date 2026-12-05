@@ -339,6 +339,8 @@ export const cashbackPayouts = pgTable(
     batch: text('batch').notNull(),
     wallet: text('wallet').notNull(),
     feeToken: text('fee_token').notNull(),
+    /** The chain the fee token is on: 0x0 is ETH on Robinhood Chain (4663), HYPE on Elysium (99901). Migration 0020. */
+    chainId: integer('chain_id').notNull().default(4663),
     amount: amount('amount').notNull(),
     status: text('status', { enum: ['pending', 'paid', 'void'] }).notNull().default('pending'),
     txHash: text('tx_hash'),

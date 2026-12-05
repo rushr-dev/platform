@@ -141,6 +141,13 @@
       "when": 1796089389080,
       "tag": "0019_x_compliance",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1796486529385,
+      "tag": "0020_elysium_chain",
+      "breakpoints": true
     }
   ]
 }
