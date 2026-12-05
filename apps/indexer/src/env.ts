@@ -9,6 +9,13 @@ export interface Env {
   CHAIN_ID: string;
   BLOCKSCOUT_API: string;
   RPC_URL: string;
+  /**
+   * Elysium's RPC, on the home (Robinhood) worker only: its trade ledger verifies Elysium trades (receipts and call
+   * traces). Unset: Elysium trades are refused.
+   */
+  ELYSIUM_RPC_URL?: string;
+  /** Elysium's API (default https://api-elysium.rushr.trade): HYPE/USD for cashback totals, Elysium token prices for calls. */
+  ELYSIUM_API_URL?: string;
   /** Override for the chain's public RPC (treasury balances on /transparency; tests point it nowhere). */
   PUBLIC_RPC_URL?: string;
   /** Bearer token for /admin/* in production (wrangler secret). */

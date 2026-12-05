@@ -5,6 +5,7 @@ import { randomId } from '@rushr/agents/crypto';
 import { AUTO_HIDE_REPORTS, SOCIAL_LIMITS } from '@rushr/agents/limits';
 import { fail, isAddr, limit, publicCache, PRIVATE, requireMember, str, type C, type Ctx } from './http';
 import { memberByRef } from './members';
+import { ELYSIUM_CHAIN_ID, elysiumPeakSince, elysiumToken } from './elysium-market';
 
 const PAGE = 20;
 const MAX_PAGE = 50;
@@ -40,6 +41,8 @@ function body(c: C, max: number, field = 'body'): string {
 export interface CalloutOut {
   id: string;
   createdAt: Date;
+  /** The token's chain: 4663 (Robinhood Chain) or 99901 (Elysium). */
+  chainId: number;
   author: { id: string; handle: string; kind: string; displayName: string | null; avatarUrl: string | null; owner: { id: string; handle: string } | null };
   token: { address: string; symbol: string | null; name: string | null; imageUrl: string | null };
   stance: 'bullish' | 'bearish';
@@ -56,6 +59,7 @@ const pct = (now: number | null, then: number | null) => (now !== null && then ?
 
 interface CalloutDbRow {
   id: string;
+  chain_id: number;
   created_at: Date;
   stance: 'bullish' | 'bearish';
   body: string;
@@ -106,7 +110,7 @@ interface CommentRow {
 /** Callouts with authors, tokens, entries and results. `where` is a fragment starting with `and`. */
 export async function calloutRows(sql: Sql, where: Fragment, n: number, before: { t: Date; id: string } | null): Promise<CalloutOut[]> {
   const rows = await sql<CalloutDbRow[]>`
-    select c.id, c.created_at, c.stance, c.body, c.likes, c.comments, c.token,
+    select c.id, c.chain_id, c.created_at, c.stance, c.body, c.likes, c.comments, c.token,
       c.price_at_post_usd::float8 as price_at_post, c.mcap_at_post_usd::float8 as mcap_at_post,
       m.id as author_id, m.handle, m.kind, m.display_name, m.avatar_url, o.id as owner_id, o.handle as owner_handle,
       t.symbol, t.name, t.image_url, t.price_usd::float8 as price_now,
@@ -128,10 +132,22 @@ export async function calloutRows(sql: Sql, where: Fragment, n: number, before: 
       ${before ? sql`and (c.created_at, c.id) < (${before.t}, ${before.id})` : sql``}
     order by c.created_at desc, c.id desc
     limit ${n}`;
+  // Elysium calls: the token, its price now and its peak since the call come from Elysium's API (its own database).
+  await Promise.all(
+    rows.filter((r) => r.chain_id === ELYSIUM_CHAIN_ID).map(async (r) => {
+      const [t, peak] = await Promise.all([elysiumToken(r.token), elysiumPeakSince(r.token, r.created_at)]);
+      r.symbol = t?.symbol ?? null;
+      r.name = t?.name ?? null;
+      r.image_url = t?.imageUrl ?? null;
+      r.price_now = t?.priceUsd ?? null;
+      r.peak = peak;
+    }),
+  );
   return rows.map((r) => {
     const base = r.price_at_post;
     return {
       id: r.id,
+      chainId: r.chain_id,
       createdAt: r.created_at,
       author: {
         id: r.author_id, handle: r.handle, kind: r.kind, displayName: r.display_name, avatarUrl: r.avatar_url,
@@ -250,19 +266,28 @@ social.post('/callouts', async (c) => {
   if (!STANCES.includes(stance as never)) throw fail(422, 'invalid_field', 'stance is bullish or bearish.', { field: 'stance' });
   const text = body(c, 500);
   const sql = c.var.sql;
-  const [t] = await sql<{ price_usd: string | null; market_cap_usd: string | null }[]>`select price_usd, market_cap_usd from tokens where address = ${token}`;
+  // chainId: 4663 (default, Robinhood Chain) or 99901 (Elysium, whose tokens are read from its own API).
+  const chainId = b.chainId === undefined ? 4663 : b.chainId;
+  if (chainId !== 4663 && chainId !== ELYSIUM_CHAIN_ID) throw fail(422, 'invalid_field', 'chainId is 4663 (Robinhood Chain) or 99901 (Elysium).', { field: 'chainId' });
+  const elysium = chainId === ELYSIUM_CHAIN_ID;
+  const t = elysium
+    ? await elysiumToken(token).then((e) => (e ? { price_usd: e.priceUsd == null ? null : String(e.priceUsd), market_cap_usd: e.marketCapUsd == null ? null : String(e.marketCapUsd) } : null))
+    : (await sql<{ price_usd: string | null; market_cap_usd: string | null }[]>`select price_usd, market_cap_usd from tokens where address = ${token}`)[0];
   if (!t) throw fail(404, 'unknown_token', 'Rushr does not index that token.');
   const [dupe] = await sql`select 1 from callouts where author_id = ${me.id} and lower(body) = lower(${text}) and created_at > now() - interval '24 hours' and deleted_at is null`;
   if (dupe) throw fail(409, 'duplicate', 'You already posted this in the last 24 hours.');
   await limit(c, 'write', [SOCIAL_LIMITS.callout, SOCIAL_LIMITS.callout_day]);
-  const [entry] = await sql<{ tx: string; log_index: number; time: Date; price_usd: string | null; usd: string | null }[]>`
-    select tx, log_index, time, price_usd, usd from swaps
-    where trader = ${me.wallet} and token = ${token} and side = 'buy' and time > now() - ${ENTRY_LOOKBACK}::interval
-    order by time desc limit 1`;
+  // The author's entry buy: Robinhood Chain's swaps are in this database; Elysium calls have none linked for now.
+  const [entry] = elysium
+    ? []
+    : await sql<{ tx: string; log_index: number; time: Date; price_usd: string | null; usd: string | null }[]>`
+        select tx, log_index, time, price_usd, usd from swaps
+        where trader = ${me.wallet} and token = ${token} and side = 'buy' and time > now() - ${ENTRY_LOOKBACK}::interval
+        order by time desc limit 1`;
   const id = `c_${randomId(14)}`;
   await sql`
-    insert into callouts (id, author_id, token, stance, body, price_at_post_usd, mcap_at_post_usd, entry_tx, entry_log_index, entry_time, entry_price_usd, entry_usd)
-    values (${id}, ${me.id}, ${token}, ${stance as string}, ${text}, ${t.price_usd}, ${t.market_cap_usd},
+    insert into callouts (id, chain_id, author_id, token, stance, body, price_at_post_usd, mcap_at_post_usd, entry_tx, entry_log_index, entry_time, entry_price_usd, entry_usd)
+    values (${id}, ${chainId as number}, ${me.id}, ${token}, ${stance as string}, ${text}, ${t.price_usd}, ${t.market_cap_usd},
       ${entry?.tx ?? null}, ${entry?.log_index ?? null}, ${entry?.time ?? null}, ${entry?.price_usd ?? null}, ${entry?.usd ?? null})`;
   const [out] = await calloutRows(sql, sql`and c.id = ${id}`, 1, null);
   return c.json({ callout: out }, 201, PRIVATE);
@@ -282,10 +307,13 @@ social.delete('/callouts/:id', async (c) => {
   return c.json({ deleted: true }, 200, PRIVATE);
 });
 
-/** Global feed (public, cached). */
+/** `?chain=elysium` (or 99901): that chain's calls; anything else, Robinhood Chain's (as before Elysium). */
+const feedChain = (c: C) => (['elysium', String(ELYSIUM_CHAIN_ID)].includes(c.req.query('chain') ?? '') ? ELYSIUM_CHAIN_ID : 4663);
+
+/** Global feed (public, cached), one chain at a time (`?chain=`). */
 social.get('/feed', async (c) => {
   const n = pageSize(c);
-  const items = await calloutRows(c.var.sql, c.var.sql``, n, cursor(c));
+  const items = await calloutRows(c.var.sql, c.var.sql`and c.chain_id = ${feedChain(c)}`, n, cursor(c));
   return c.json({ items, next: nextCursor(items, n) }, 200, publicCache(5));
 });
 
@@ -297,10 +325,20 @@ social.get('/feed/best', async (c) => {
   const sql = c.var.sql;
   const n = pageSize(c);
   const days = Math.min(Math.max(Number(c.req.query('days') ?? 7) || 7, 1), 30);
+  if (feedChain(c) === ELYSIUM_CHAIN_ID) {
+    // Elysium's candles are in its own database: rank its recent bullish calls by the peak calloutRows reads from its API.
+    const recent = await calloutRows(
+      sql, sql`and c.chain_id = ${ELYSIUM_CHAIN_ID} and c.stance = 'bullish' and c.created_at > now() - make_interval(days => ${days}) and c.price_at_post_usd > 0`, 60, null,
+    );
+    const items = recent
+      .sort((a, b) => (b.result.peakSincePostPct ?? -Infinity) - (a.result.peakSincePostPct ?? -Infinity) || +b.createdAt - +a.createdAt)
+      .slice(0, n);
+    return c.json({ items, next: null, days }, 200, publicCache(30));
+  }
   const ranked = await sql<{ id: string }[]>`
     select c.id from callouts c
     join members m on m.id = c.author_id and m.status = 'active'
-    where c.deleted_at is null and c.hidden_at is null and c.stance = 'bullish'
+    where c.deleted_at is null and c.hidden_at is null and c.stance = 'bullish' and c.chain_id = 4663
       and c.created_at > now() - make_interval(days => ${days}) and c.price_at_post_usd > 0
     order by (select max(k.high) from candles k where k.token = c.token and k.interval = '1m' and k.bucket >= date_trunc('minute', c.created_at))
       / c.price_at_post_usd desc nulls last, c.created_at desc

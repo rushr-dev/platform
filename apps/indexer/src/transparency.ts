@@ -207,10 +207,11 @@ async function treasuryBalances(sql: Sql, sources: string[], treasury: string): 
  */
 async function cashbackTotals(sql: Sql) {
   const rows = await sql<{ fee_token: string; accrued: string; paid: string; pending: string; traders: number }[]>`
+    -- Robinhood Chain only (fee token 0x0 is ETH here; Elysium's HYPE cashback joins the page in its own section).
     with a as (select lower(fee_token) as fee_token, sum(cashback_accrual) as accrued, count(distinct trader)::int as traders
-      from trades_ledger where status = 'confirmed' and cashback_accrual > 0 group by 1),
+      from trades_ledger where status = 'confirmed' and cashback_accrual > 0 and chain_id = ${CHAIN_ID} group by 1),
     p as (select lower(fee_token) as fee_token, coalesce(sum(amount) filter (where status = 'paid'), 0) as paid,
-      coalesce(sum(amount) filter (where status = 'pending'), 0) as pending from cashback_payouts group by 1)
+      coalesce(sum(amount) filter (where status = 'pending'), 0) as pending from cashback_payouts where chain_id = ${CHAIN_ID} group by 1)
     select a.fee_token, a.accrued::text, coalesce(p.paid, 0)::text as paid, coalesce(p.pending, 0)::text as pending, a.traders
     from a left join p using (fee_token)`.catch(() => []);
   return rows.map((r) => ({ feeToken: r.fee_token, accrued: r.accrued, paid: r.paid, pending: r.pending, traders: r.traders }));

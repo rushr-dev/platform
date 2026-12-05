@@ -2,7 +2,11 @@
 // with the platform fee the treasury actually received and the referrer's accrual. Clients only tell
 // us the tx hash; amounts never come from the client.
 //
-//   POST /v1/trades                  { txHash, chainId: 4663, source: { kind, id? }, feeTxHash? }  → 202 { id, status }
+//   POST /v1/trades                  { txHash, chainId: 4663 | 99901, source: { kind, id? }, feeTxHash? }  → 202 { id, status }
+//
+// Elysium (99901) trades are recorded here too, by the home worker: one ledger, one cashback and referral book for the
+// whole community. They're read from Elysium's RPC (ELYSIUM_RPC_URL); their fees go to Elysium's treasury in HYPE.
+// Elysium's swaps are in its own database, so the token, side and pool come from the receipt itself.
 //
 // Curve trades (a PONS token still on its bonding curve, traded on the curve directly) pay the fee in a
 // second transaction: a plain ETH transfer to the treasury at the trade's nonce + 1. The client posts
@@ -24,15 +28,29 @@
 // and error format are theirs. Confirmation runs on the enrich queue ('trade-confirm').
 import { Hono } from 'hono';
 import type { Sql } from 'postgres';
-import { auditCurveFee, cashbackOf, curveFillFromLogs, DEFAULT_TRADE_CONFIG, QHOOKS_FEE_ROUTER, feeCommands, effectiveFeeBps, holderDiscountBps, LEGACY_TREASURIES, pairCurveFillFromLogs, type FeeTxInfo, type PairCurveFill } from '@rushr/trade';
-import { NATIVE_ETH, QUOTES } from '@rushr/core';
+import { auditCurveFee, cashbackOf, curveFillFromLogs, DEFAULT_TRADE_CONFIG, QHOOKS_FEE_ROUTER, feeCommands, effectiveFeeBps, holderDiscountBps, pairCurveFillFromLogs, tradeChainOf, tradeConfigFor, treasuriesOf, type FeeTxInfo, type PairCurveFill } from '@rushr/trade';
+import { NATIVE_ETH } from '@rushr/core';
 import { fail, limit, requireMember, PRIVATE, type Ctx } from './agents/http';
 import { referralFor } from './agents/referrals';
 import type { Env } from './env';
 import { Rpc } from './rpc';
 
 const TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
-const CHAIN_ID = 4663;
+/** Uniswap v4 PoolManager Swap(bytes32 id, address sender, int128, int128, uint160, uint128, int24, uint24). */
+const V4_SWAP_TOPIC = '0x40e9cecb9f5f1f1c5b9c97dec2917b7ee92e57ba5563708daca94dd84ad7112f';
+/** Robinhood Chain: where this worker's own swaps, PONS curves, QHooks and $RUSHR live. */
+const HOME_CHAIN_ID = 4663;
+const ELYSIUM_CHAIN_ID = 99901;
+/** Chains whose trades this ledger records. */
+export const LEDGER_CHAINS = [HOME_CHAIN_ID, ELYSIUM_CHAIN_ID] as const;
+const CHAIN_NAMES: Record<number, string> = { [HOME_CHAIN_ID]: 'Robinhood Chain', [ELYSIUM_CHAIN_ID]: 'Elysium' };
+
+/** The RPC for a ledger chain, or null when this worker can't read it (Elysium without ELYSIUM_RPC_URL). */
+export function ledgerRpcUrl(env: Env, chainId: number): string | null {
+  if (chainId === HOME_CHAIN_ID) return env.RPC_URL;
+  if (chainId === ELYSIUM_CHAIN_ID) return env.ELYSIUM_RPC_URL ?? null;
+  return null;
+}
 const TX = /^0x[0-9a-f]{64}$/;
 /** Confirmation retries: the receipt, then our own indexing of the swap (a few seconds behind). */
 export const CONFIRM_DELAYS_S = [3, 5, 10, 20, 30, 60, 120, 300];
@@ -51,16 +69,21 @@ trades.post('/trades', async (c) => {
   if (curveTxHash !== null && (!TX.test(curveTxHash) || curveTxHash === txHash)) throw fail(400, 'bad_curve_tx_hash', 'curveTxHash must be a 32-byte hex hash of another transaction.');
   if (feeTxHash && curveTxHash) throw fail(400, 'bad_curve_tx_hash', 'A trade has a feeTxHash (curve fee transfer) or a curveTxHash (pair trade), not both.');
   const pairRoute = b.pairRoute === true || curveTxHash !== null;
-  if (b.chainId !== CHAIN_ID) throw fail(400, 'bad_chain', 'Only Robinhood Chain (4663) is supported.');
+  // chainId defaults to Robinhood Chain for clients from before Elysium.
+  const chainId = b.chainId === undefined ? HOME_CHAIN_ID : b.chainId;
+  const rpcUrl = typeof chainId === 'number' ? ledgerRpcUrl(c.env, chainId) : null;
+  if (!rpcUrl) throw fail(400, 'bad_chain', 'Supported chains: Robinhood Chain (4663) and Elysium (99901).');
+  const chainName = CHAIN_NAMES[chainId as number]!;
+  if (chainId !== HOME_CHAIN_ID && (feeTxHash || curveTxHash || pairRoute)) throw fail(400, 'bad_chain', `Curve and pair trades are Robinhood Chain only.`);
   const kind = b.source?.kind ?? (m.kind === 'agent' ? 'agent' : 'web');
   if (kind !== 'web' && kind !== 'agent' && kind !== 'api') throw fail(400, 'bad_source', 'source.kind must be web, agent or api.');
   const sourceId = typeof b.source?.id === 'string' ? b.source.id.slice(0, 100) : null;
   // A tx hash has the same shape as a private key. Store it only once the chain confirms it is a
   // transaction (sent or pending): a key pasted here by mistake never matches one and is never written.
-  const rpc = new Rpc(c.env.RPC_URL);
+  const rpc = new Rpc(rpcUrl);
   const lookup = (h: string) => rpc.call<{ from: string } | null>('eth_getTransactionByHash', [h]).catch(() => null);
   const [onChain, feeOnChain, curveOnChain] = await Promise.all([lookup(txHash), feeTxHash ? lookup(feeTxHash) : null, curveTxHash ? lookup(curveTxHash) : null]);
-  if (!onChain) throw fail(404, 'tx_not_found', 'No transaction with this hash on Robinhood Chain (yet). Send it after the wallet broadcasts it.');
+  if (!onChain) throw fail(404, 'tx_not_found', `No transaction with this hash on ${chainName} (yet). Send it after the wallet broadcasts it.`);
   if (onChain.from.toLowerCase() !== m.wallet) throw fail(403, 'not_your_tx', "This transaction wasn't sent from your wallet.");
   if (feeTxHash && !feeOnChain) throw fail(404, 'tx_not_found', 'No transaction with the fee hash on Robinhood Chain (yet).');
   if (feeTxHash && feeOnChain!.from.toLowerCase() !== m.wallet) throw fail(403, 'not_your_tx', "The fee transaction wasn't sent from your wallet.");
@@ -70,7 +93,7 @@ trades.post('/trades', async (c) => {
   const id = crypto.randomUUID();
   const [row] = await sql<{ id: string; status: string; trader: string }[]>`
     insert into trades_ledger (id, chain_id, status, tx_hash, ts, trader, source_kind, source_id, flags)
-    values (${id}, ${CHAIN_ID}, 'submitted', ${txHash}, now(), ${m.wallet}, ${kind}, ${sourceId}, ${pairRoute ? ['pair_route'] : []})
+    values (${id}, ${chainId as number}, 'submitted', ${txHash}, now(), ${m.wallet}, ${kind}, ${sourceId}, ${pairRoute ? ['pair_route'] : []})
     on conflict (tx_hash) do update set tx_hash = excluded.tx_hash
     returning id, status, trader`;
   if (row!.trader !== m.wallet) throw fail(409, 'tx_claimed', 'This transaction is already recorded for another member.');
@@ -175,7 +198,7 @@ export const FINAL_AFTER_S = CONFIRM_DELAYS_S.reduce((a, b) => a + b, 0) + 60;
 export async function sweepStuckTrades(sql: Sql, env: Env, limit = 20): Promise<{ tx: string; result: 'done' | 'retry' }[]> {
   const rows = await sql<{ tx_hash: string; final: boolean }[]>`
     select tx_hash, ts < now() - make_interval(secs => ${FINAL_AFTER_S}) as final from trades_ledger
-    where status = 'submitted' and chain_id = ${CHAIN_ID} and updated_at < now() - make_interval(secs => ${STUCK_AFTER_S})
+    where status = 'submitted' and chain_id = any(${[...LEDGER_CHAINS]}) and updated_at < now() - make_interval(secs => ${STUCK_AFTER_S})
     order by ts limit ${limit}`;
   const out: { tx: string; result: 'done' | 'retry' }[] = [];
   for (const r of rows) out.push({ tx: r.tx_hash, result: await confirmTrade(sql, env, r.tx_hash, r.final) });
@@ -187,10 +210,17 @@ export async function sweepStuckTrades(sql: Sql, env: Env, limit = 20): Promise<
  * there yet; 'done' otherwise (confirmed, failed, or confirmed with flags when something didn't match).
  */
 export async function confirmTrade(sql: Sql, env: Env, txHash: string, finalAttempt: boolean): Promise<'done' | 'retry'> {
-  const [row] = await sql<{ id: string; status: string; trader: string; flags: string[] | null }[]>`select id, status, trader, flags from trades_ledger where tx_hash = ${txHash}`;
+  const [row] = await sql<{ id: string; status: string; trader: string; flags: string[] | null; chain_id: number }[]>`select id, status, trader, flags, chain_id from trades_ledger where tx_hash = ${txHash}`;
   if (!row || row.status === 'confirmed' || row.status === 'failed') return 'done';
+  const chainId = row.chain_id;
+  const rpcUrl = ledgerRpcUrl(env, chainId);
+  if (!rpcUrl) return finalAttempt ? 'done' : 'retry'; // a chain this worker can't read (its RPC secret is missing)
   await sql`update trades_ledger set confirm_attempts = confirm_attempts + 1, updated_at = now() where id = ${row.id}`;
-  const rpc = new Rpc(env.RPC_URL);
+  const rpc = new Rpc(rpcUrl);
+  const home = chainId === HOME_CHAIN_ID;
+  /** This chain's trading contracts and fee config (treasury, router), from @rushr/trade. */
+  const tc = tradeChainOf(chainId);
+  const cfg = tradeConfigFor(chainId);
   const [receipt, tx] = await rpc.batch<Record<string, unknown>>([
     { method: 'eth_getTransactionReceipt', params: [txHash] },
     { method: 'eth_getTransactionByHash', params: [txHash] },
@@ -237,11 +267,12 @@ export async function confirmTrade(sql: Sql, env: Env, txHash: string, finalAtte
   }
 
   // Which token, side and pool: our own decoded swap rows for this tx (any venue we index).
-  const swaps = pairRoute ? [] : await sql<{ token: string; side: 'buy' | 'sell'; pool: string; quote: string; venue: string | null; dex: string | null }[]>`
+  // Elysium's swaps are indexed in its own database: there, the receipt alone gives the token and side (below).
+  const swaps = pairRoute || !home ? [] : await sql<{ token: string; side: 'buy' | 'sell'; pool: string; quote: string; venue: string | null; dex: string | null }[]>`
     select s.token, s.side, s.pool, s.quote, p.venue, p.dex from swaps s left join pools p on p.id = s.pool
     where s.tx = ${txHash} and s.trader = ${from} order by s.usd desc nulls last`;
-  if (!swaps.length && !finalAttempt && !pairRoute) return 'retry';
-  if (!swaps.length && !pairRoute) {
+  if (home && !swaps.length && !finalAttempt && !pairRoute) return 'retry';
+  if (home && !swaps.length && !pairRoute) {
     // Even on the last attempt: if the poller hasn't indexed this block yet (catching up after a pause or
     // an outage), wait for it rather than settle as swap_not_indexed. The 2-minute sweep comes back.
     const [cur] = await sql<{ value: { block: string } }[]>`select value from indexer_state where key = 'cursor'`;
@@ -250,7 +281,7 @@ export async function confirmTrade(sql: Sql, env: Env, txHash: string, finalAtte
   const logs = receipt.logs as { address: string; topics: string[]; data: string }[];
   // The current treasury (a Safe since 2026-11-16) and earlier ones: a fee paid to any of them is a correct fee
   // (trades built before a switch can still land on the old one).
-  const treasuries = [DEFAULT_TRADE_CONFIG.feeRecipient, ...LEGACY_TREASURIES].map((a) => a.toLowerCase());
+  const treasuries = treasuriesOf(chainId).map((a) => a.toLowerCase());
   const toTreasuries = (f: (t: string) => bigint) => treasuries.reduce((sum, t) => sum + f(t), 0n);
   // Multi-hop routes (ETH -> NVDA -> NVDAc) index a swap per hop: the trade is the hop whose token reached or
   // left the trader (an intermediate token only passes through the router).
@@ -261,7 +292,7 @@ export async function confirmTrade(sql: Sql, env: Env, txHash: string, finalAtte
     if (pairFill) s = { token: pairFill.token, side: pairFill.side, pool: pairFill.curve, quote: NATIVE_ETH, venue: 'pons-curve', dex: 'pons' };
     else {
       const moved = [...new Set(logs.filter((l) => l.topics[0] === TRANSFER).map((l) => l.address.toLowerCase()))]
-        .filter((a) => a !== QUOTES.WETH)
+        .filter((a) => a !== tc.weth)
         .map((a) => ({ token: a, net: tokenFlow(logs, a, from) }))
         .filter((x) => x.net !== 0n);
       const t = moved[0];
@@ -273,10 +304,10 @@ export async function confirmTrade(sql: Sql, env: Env, txHash: string, finalAtte
       s = { token: t.token, side: t.net > 0n ? 'buy' : 'sell', pool: '', quote: NATIVE_ETH, venue: null, dex: null };
     }
   } else if (!s) {
-    // Not indexed (a token we don't track): the token is what moved to or from the trader.
-    flags.push('swap_not_indexed');
+    // Not indexed (a token we don't track), or an Elysium trade: the token is what moved to or from the trader.
+    if (home) flags.push('swap_not_indexed');
     const moved = [...new Set(logs.filter((l) => l.topics[0] === TRANSFER).map((l) => l.address.toLowerCase()))]
-      .filter((a) => a !== QUOTES.WETH && a !== QUOTES.USDG)
+      .filter((a) => a !== tc.weth && a !== tc.usdg)
       .map((a) => ({ token: a, net: tokenFlow(logs, a, from) }))
       .filter((x) => x.net !== 0n);
     const t = moved[0];
@@ -285,46 +316,49 @@ export async function confirmTrade(sql: Sql, env: Env, txHash: string, finalAtte
         router = ${String(tx.to ?? '').toLowerCase()}, updated_at = now() where id = ${row.id}`;
       return 'done';
     }
-    const usdgMoved = tokenFlow(logs, QUOTES.USDG, from) !== 0n;
-    s = { token: t.token, side: t.net > 0n ? 'buy' : 'sell', pool: '', quote: usdgMoved ? QUOTES.USDG : NATIVE_ETH, venue: null, dex: null };
+    const usdgMoved = tokenFlow(logs, tc.usdg, from) !== 0n;
+    // The v4 pool it traded in: the PoolManager's Swap log (topic 1 is the pool id).
+    const v4Swap = home ? null : logs.find((l) => l.address.toLowerCase() === tc.v4.poolManager && l.topics[0] === V4_SWAP_TOPIC);
+    s = { token: t.token, side: t.net > 0n ? 'buy' : 'sell', pool: v4Swap?.topics[1] ?? '', quote: usdgMoved ? tc.usdg : NATIVE_ETH, venue: null, dex: v4Swap ? 'uniswap-v4' : null };
   }
   // QHooks launch tokens trade through QHooks' fee router (packages/trade/src/qhooks.ts): WETH in or out, no
   // Rushr fee in the transaction (QHooks charges its own and credits Rushr's referral share on its router).
   // Recorded as a fee-free QHooks trade, not as a missed Rushr fee.
-  if (String(tx.to ?? '').toLowerCase() === QHOOKS_FEE_ROUTER.toLowerCase() && !pairRoute) {
+  if (home && String(tx.to ?? '').toLowerCase() === QHOOKS_FEE_ROUTER.toLowerCase() && !pairRoute) {
     // Rushr's QHooks trades name the treasury as referrer in the router call; one placed elsewhere doesn't.
-    const viaRushr = String(tx.input ?? '').toLowerCase().includes(DEFAULT_TRADE_CONFIG.feeRecipient.toLowerCase().slice(2));
-    const weth = tokenFlow(logs, QUOTES.WETH, from);
+    const viaRushr = String(tx.input ?? '').toLowerCase().includes(cfg.feeRecipient.toLowerCase().slice(2));
+    const weth = tokenFlow(logs, tc.weth, from);
     const tokenNet = tokenFlow(logs, s.token, from);
     const amountIn = s.side === 'buy' ? (weth < 0n ? -weth : 0n) : tokenNet < 0n ? -tokenNet : 0n;
     const amountOut = s.side === 'buy' ? (tokenNet > 0n ? tokenNet : 0n) : weth > 0n ? weth : 0n;
     await sql`update trades_ledger set status = 'confirmed', block_number = ${block.toString()}, ts = ${ts}, side = ${s.side}, token = ${s.token},
       quote_asset = 'ETH', venue = 'qhooks', pool_id = ${s.pool || null}, router = ${QHOOKS_FEE_ROUTER.toLowerCase()},
-      amount_in = ${amountIn.toString()}, amount_out = ${amountOut.toString()}, fee_token = ${QUOTES.WETH}, base_fee_bps = 0, fee_bps = 0,
+      amount_in = ${amountIn.toString()}, amount_out = ${amountOut.toString()}, fee_token = ${tc.weth}, base_fee_bps = 0, fee_bps = 0,
       fee_amount = '0', referrer = null, referral_code = null, referral_discount = '0', referrer_share_bps = 0, referrer_accrual = '0', cashback_share_bps = 0, cashback_accrual = '0',
       flags = ${[...flags, 'via_qhooks', ...(viaRushr ? [] : ['qhooks_no_rushr_referrer'])]}, updated_at = now() where id = ${row.id}`;
     return 'done';
   }
   // A Universal Router call whose fee command pays the treasury in ETH is an ETH trade, whatever its last hop
   // is quoted in (a multi-hop route through USDG or a stock token).
-  const toRouter = String(tx.to ?? '').toLowerCase() === DEFAULT_TRADE_CONFIG.universalRouter.toLowerCase();
+  const toRouter = String(tx.to ?? '').toLowerCase() === cfg.universalRouter.toLowerCase();
   const ethFee = toRouter && treasuries.some((t) => (feeCommands(String(tx.input ?? '0x') as `0x${string}`, t as `0x${string}`) ?? []).some((c) => c.asset.toLowerCase() === NATIVE_ETH));
-  const quoteAsset: 'ETH' | 'USDG' = ethFee ? 'ETH' : s.quote === QUOTES.USDG ? 'USDG' : 'ETH';
+  // 'ETH' / 'USDG' are the chain's native and stable assets (HYPE / USDC on Elysium); chain_id tells them apart.
+  const quoteAsset: 'ETH' | 'USDG' = ethFee ? 'ETH' : s.quote === tc.usdg ? 'USDG' : 'ETH';
 
   // The fee: what the treasury actually received in this tx. ETH from the call trace (internal
   // transfers aren't logs); USDG from Transfer logs.
-  let feeToken = quoteAsset === 'USDG' ? QUOTES.USDG : NATIVE_ETH;
+  let feeToken: string = quoteAsset === 'USDG' ? tc.usdg : NATIVE_ETH;
   let fee = 0n;
   let trace: CallFrame | null = null;
   if (quoteAsset === 'ETH') {
     trace = await rpc.call<CallFrame>('debug_traceTransaction', [txHash, { tracer: 'callTracer' }]);
     fee = toTreasuries((t) => ethReceived(trace!, t));
     if (fee === 0n) {
-      const weth = toTreasuries((t) => tokenFlow(logs, QUOTES.WETH, t)); // fee paid in WETH instead
-      if (weth > 0n) { fee = weth; feeToken = QUOTES.WETH; }
+      const weth = toTreasuries((t) => tokenFlow(logs, tc.weth, t)); // fee paid in WETH instead
+      if (weth > 0n) { fee = weth; feeToken = tc.weth; }
     }
   } else {
-    fee = toTreasuries((t) => tokenFlow(logs, QUOTES.USDG, t));
+    fee = toTreasuries((t) => tokenFlow(logs, tc.usdg, t));
   }
 
   // Amounts from the trader's side of the chain (a pair trade's token side: what its curve leg moved).
@@ -333,21 +367,21 @@ export async function confirmTrade(sql: Sql, env: Env, txHash: string, finalAtte
   let amountOut: bigint;
   if (s.side === 'buy') {
     amountOut = tokenNet > 0n ? tokenNet : 0n;
-    amountIn = quoteAsset === 'ETH' ? BigInt((tx.value as string) ?? '0x0') - (trace ? ethReceived(trace, from) : 0n) : -tokenFlow(logs, QUOTES.USDG, from);
+    amountIn = quoteAsset === 'ETH' ? BigInt((tx.value as string) ?? '0x0') - (trace ? ethReceived(trace, from) : 0n) : -tokenFlow(logs, tc.usdg, from);
   } else {
     amountIn = tokenNet < 0n ? -tokenNet : 0n;
-    amountOut = quoteAsset === 'ETH' ? (trace ? ethReceived(trace, from) : 0n) : tokenFlow(logs, QUOTES.USDG, from);
+    amountOut = quoteAsset === 'ETH' ? (trace ? ethReceived(trace, from) : 0n) : tokenFlow(logs, tc.usdg, from);
   }
-  const cfg = DEFAULT_TRADE_CONFIG;
   const ref = await referralFor(sql, from);
-  // $RUSHR holder tier as the trade was quoted: the trader's balance at the block before it.
-  const holderBps = await holderBpsAt(rpc, from, block - 1n);
+  // $RUSHR holder tier as the trade was quoted: the trader's balance at the block before it. $RUSHR is on Robinhood
+  // Chain; for a trade on another chain, its balance there now (the trade confirmed seconds ago).
+  const holderBps = home ? await holderBpsAt(rpc, from, block - 1n) : await holderBpsAt(new Rpc(env.RPC_URL), from, null);
   const expectedBps = effectiveFeeBps(cfg, ref ? { referrer: ref.referrer as `0x${string}` } : null, holderBps);
   /** The rate with only the holder discount: referral accounting counts what the referral took off on top. */
   const holderOnlyBps = effectiveFeeBps(cfg, null, holderBps);
 
   // Direct curve trade: the fee is the follow-up transfer, checked against the curve's own fill.
-  const fill = String(tx.to ?? '').toLowerCase() !== cfg.universalRouter.toLowerCase() ? curveFillFromLogs(logs, from) : null;
+  const fill = home && String(tx.to ?? '').toLowerCase() !== cfg.universalRouter.toLowerCase() ? curveFillFromLogs(logs, from) : null;
   let notional: bigint;
   if (fill) {
     const feeTxHash = feeTxFlag?.slice('fee_tx:'.length) ?? null;
@@ -409,12 +443,12 @@ export async function confirmTrade(sql: Sql, env: Env, txHash: string, finalAtte
  * fails: the audit then expects the full rate, and a holder's discounted fee shows up as a flag to look at,
  * never as a missed fee.
  */
-async function holderBpsAt(rpc: Rpc, wallet: string, block: bigint): Promise<number> {
+async function holderBpsAt(rpc: Rpc, wallet: string, block: bigint | null): Promise<number> {
   const cfg = DEFAULT_TRADE_CONFIG;
-  if (!cfg.holderTiers.length || block < 0n) return 0;
+  if (!cfg.holderTiers.length || (block != null && block < 0n)) return 0;
   const data = `0x70a08231${wallet.toLowerCase().replace(/^0x/, '').padStart(64, '0')}`; // balanceOf(wallet)
   try {
-    const out = await rpc.call<string>('eth_call', [{ to: cfg.rushrToken, data }, `0x${block.toString(16)}`]);
+    const out = await rpc.call<string>('eth_call', [{ to: cfg.rushrToken, data }, block == null ? 'latest' : `0x${block.toString(16)}`]);
     return holderDiscountBps(cfg, BigInt(out && out !== '0x' ? out : '0x0'));
   } catch {
     return 0;
