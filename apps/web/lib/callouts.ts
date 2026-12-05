@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { auth } from './auth';
 import { V1 } from './members';
+import { CHAIN } from './chain';
 
 /**
  * Calls (callouts): members' public takes on a token, from the API's /v1 social routes
@@ -12,6 +13,8 @@ import { V1 } from './members';
 
 export interface Callout {
   id: string;
+  /** The token's chain: 4663 Robinhood Chain, 99901 Elysium (absent from older API versions = 4663). */
+  chainId?: number;
   createdAt: string;
   author: {
     id: string;
@@ -85,7 +88,8 @@ export async function postCallout(input: { token: string; stance: 'bullish' | 'b
     const r = await fetch(`${V1}/callouts`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', ...(await authHeaders()) },
-      body: JSON.stringify(input),
+      // Calls are on this page load's chain (the token page the call is posted from).
+      body: JSON.stringify({ ...input, chainId: CHAIN.id }),
     });
     if (!r.ok) return { ok: false, message: await errorOf(r, 'Couldn’t post. Try again.') };
     const b = (await r.json()) as { callout: Callout };
@@ -137,7 +141,7 @@ const FEED_PAGE = 20;
 const feedUrl = (kind: FeedKind) => `${V1}/${kind === 'global' ? 'feed' : kind === 'best' ? 'feed/best' : 'me/feed'}`;
 
 async function fetchFeed(kind: FeedKind, before: string | null): Promise<{ items: Callout[]; next: string | null } | null> {
-  const qs = `limit=${FEED_PAGE}${before ? `&before=${encodeURIComponent(before)}` : ''}&r=${Date.now()}`;
+  const qs = `limit=${FEED_PAGE}${before ? `&before=${encodeURIComponent(before)}` : ''}&chain=${CHAIN.slug}&r=${Date.now()}`;
   const r = await fetch(`${feedUrl(kind)}?${qs}`, { headers: kind === 'following' ? await authHeaders() : undefined });
   if (!r.ok) {
     await r.body?.cancel();

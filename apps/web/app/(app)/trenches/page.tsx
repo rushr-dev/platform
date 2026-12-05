@@ -20,7 +20,7 @@ export default async function TrenchesPage() {
     getColumn('new', FIRST_SCREEN, 0, '', api),
     getColumn('almost', FIRST_SCREEN, 0, '', api),
     getColumn('migrated', FIRST_SCREEN, 0, '', api),
-    chain.readOnly ? [] : getLatestCalls(),
+    chain.readOnly ? [] : getLatestCalls(12, chain.slug),
     getTrending(15, api),
   ]);
   const byAddress = new Map([...fresh, ...almost, ...migrated].map((t) => [t.address, t]));

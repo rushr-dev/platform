@@ -1,11 +1,13 @@
 'use client';
 
+import { useNativeSymbol } from '@/lib/chain-context';
 import { useEffect, useState } from 'react';
 import { Check } from '@phosphor-icons/react';
 import { DEFAULT_SETTINGS, LIMITS, sanitize, updateSettings, useSettings, type TradeSettings } from '@/lib/settings';
 
 /** Buy/sell presets, the trenches quick-buy amount, slippage and the per-trade cap. */
 export function SettingsForm() {
+  const NATIVE = useNativeSymbol();
   const saved = useSettings();
   const [draft, setDraft] = useState<TradeSettings>(saved);
   // Typed as text so "0." and "1.5" can be entered; parsed on save.
@@ -46,7 +48,7 @@ export function SettingsForm() {
             <Field
               key={i}
               value={v}
-              suffix="ETH"
+              suffix={NATIVE}
               onChange={(x) => setDraft({ ...draft, buyPresets: draft.buyPresets.map((p, j) => (j === i ? x : p)) as TradeSettings['buyPresets'] })}
             />
           ))}
@@ -98,7 +100,7 @@ export function SettingsForm() {
 
       <Section title="Per-trade cap" hint={`No single buy above this goes out, whatever the button says (${LIMITS.maxTradeEth[0]}–${LIMITS.maxTradeEth[1]} ETH).`}>
         <div className="w-40">
-          <Field value={cap} suffix="ETH" onChange={setCap} />
+          <Field value={cap} suffix={NATIVE} onChange={setCap} />
         </div>
         {capWarn && <p className="mt-2 text-xs text-risk-medium">Some presets are above your cap; those buttons will be refused.</p>}
       </Section>

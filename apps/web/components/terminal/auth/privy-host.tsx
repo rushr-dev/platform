@@ -2,7 +2,8 @@
 
 import { useEffect, useRef } from 'react';
 import { PrivyProvider, useExportWallet, usePrivy, useSendTransaction, useSignTransaction, useWallets } from '@privy-io/react-auth';
-import { robinhoodChain } from '@rushr/trade';
+import { elysiumChain, robinhoodChain } from '@rushr/trade';
+import { CHAIN, type ChainSlug } from '@/lib/chain';
 import { privyAppId, setAuthActions, setAuthState, type AuthUser } from '@/lib/auth';
 import { rpcProxyUrl } from '@/lib/rpc';
 
@@ -31,9 +32,10 @@ export default function PrivyHost() {
         embeddedWallets: { ethereum: { createOnLogin: 'all-users' }, showWalletUIs: false },
         // Privy's modal links Terms and Privacy; the Risk disclosure is linked in our own sign-up step.
         legal: { termsAndConditionsUrl: `${window.location.origin}/terms`, privacyPolicyUrl: `${window.location.origin}/privacy` },
-        // Our Alchemy proxy instead of the chain's public RPC, for anything Privy reads or sends.
-        defaultChain: chainViaProxy(),
-        supportedChains: [chainViaProxy()],
+        // Our Alchemy proxy instead of the chains' public RPCs, for anything Privy reads or sends. The page's chain
+        // (lib/chain.ts) is the default; the embedded wallet has the same address on every chain.
+        defaultChain: chainViaProxy(CHAIN.slug),
+        supportedChains: [chainViaProxy(CHAIN.slug), chainViaProxy(CHAIN.slug === 'robinhood' ? 'elysium' : 'robinhood')],
       }}
     >
       <Bridge />
@@ -83,7 +85,7 @@ function Bridge() {
       async sendTransaction(tx) {
         if (!embedded) throw new Error('No embedded wallet yet');
         const { hash } = await sendTransaction(
-          { to: tx.to, data: tx.data, value: tx.value, gasLimit: tx.gas, chainId: robinhoodChain.id },
+          { to: tx.to, data: tx.data, value: tx.value, gasLimit: tx.gas, chainId: tx.chainId ?? CHAIN.id },
           { address: embedded.address, uiOptions: { showWalletUIs: false } },
         );
         return hash;
@@ -121,7 +123,12 @@ function Bridge() {
   return null;
 }
 
-let proxied: typeof robinhoodChain | null = null;
-function chainViaProxy(): typeof robinhoodChain {
-  return (proxied ??= { ...robinhoodChain, rpcUrls: { default: { http: [rpcProxyUrl()] } } } as typeof robinhoodChain);
+const proxied = new Map<ChainSlug, typeof robinhoodChain>();
+function chainViaProxy(slug: ChainSlug): typeof robinhoodChain {
+  let c = proxied.get(slug);
+  if (!c) {
+    const base = slug === 'elysium' ? elysiumChain : robinhoodChain;
+    proxied.set(slug, (c = { ...base, rpcUrls: { default: { http: [rpcProxyUrl(slug)] } } } as typeof robinhoodChain));
+  }
+  return c;
 }

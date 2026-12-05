@@ -4,9 +4,13 @@ import { useState } from 'react';
 import { encodeFunctionData, erc20Abi, formatUnits, getAddress, isAddress, parseUnits } from 'viem';
 import { ArrowSquareOut, CheckCircle, Warning } from '@phosphor-icons/react';
 import { publicClient, USDG, type Balances } from '@/lib/balances';
-import { EXPLORER, short } from '@/lib/format';
+import { short } from '@/lib/format';
+import { useChain } from '@/lib/chain-context';
+import { TRADE_ADDRESSES } from '@rushr/trade';
+import { TRADE_CHAIN_ID } from '@/lib/trade-chain';
 import { sendWalletCall } from '@/components/trade/use-quick-trade';
 
+/** 'ETH' is the chain's native asset (ETH, HYPE), 'USDG' its stablecoin (USDG, USDC); labels come from the chain. */
 type Asset = 'ETH' | 'USDG';
 const DECIMALS: Record<Asset, number> = { ETH: 18, USDG: 6 };
 /** Gas limits: a plain ETH transfer is 21k (a contract wallet a little more); a USDG transfer about 50k. */
@@ -20,10 +24,13 @@ const GAS_RESERVE_UNITS = GAS.ETH * 3n;
 type Step = { kind: 'form' } | { kind: 'review' } | { kind: 'sending' } | { kind: 'done'; hash: `0x${string}` } | { kind: 'failed'; message: string };
 
 /**
- * Send ETH or USDG from the Rushr wallet to any address on Robinhood Chain. The user reviews, then
+ * Send ETH or USDG from the Rushr wallet to any address on the page's chain. The user reviews, then
  * their own Privy embedded wallet signs (Rushr never holds the key); we broadcast through our RPC and wait for the receipt.
  */
 export function WithdrawPanel({ from, balances, onDone }: { from: `0x${string}`; balances: Balances | null; onDone: () => void }) {
+  const chain = useChain();
+  const label = (a: Asset) => (a === 'ETH' ? chain.nativeSymbol : TRADE_ADDRESSES.stableSymbol);
+  const network = `${chain.name} (${chain.id})`;
   const [asset, setAsset] = useState<Asset>('ETH');
   const [to, setTo] = useState('');
   const [amount, setAmount] = useState('');
@@ -53,7 +60,7 @@ export function WithdrawPanel({ from, balances, onDone }: { from: `0x${string}`;
     if (!toOk) return setError('Enter a valid 0x address.');
     if (self) return setError('That is your own Rushr wallet.');
     if (!wei || wei <= 0n) return setError('Enter an amount.');
-    if (bal != null && wei > bal) return setError(`More than your ${asset} balance.`);
+    if (bal != null && wei > bal) return setError(`More than your ${label(asset)} balance.`);
     setStep({ kind: 'review' });
   };
 
@@ -64,8 +71,8 @@ export function WithdrawPanel({ from, balances, onDone }: { from: `0x${string}`;
       const recipient = getAddress(to.trim());
       const call =
         asset === 'ETH'
-          ? { label: 'withdraw' as const, chainId: 4663, to: recipient, data: '0x' as const, value: wei, gas: GAS.ETH }
-          : { label: 'withdraw' as const, chainId: 4663, to: USDG, data: encodeFunctionData({ abi: erc20Abi, functionName: 'transfer', args: [recipient, wei] }), value: 0n, gas: GAS.USDG };
+          ? { label: 'withdraw' as const, chainId: TRADE_CHAIN_ID, to: recipient, data: '0x' as const, value: wei, gas: GAS.ETH }
+          : { label: 'withdraw' as const, chainId: TRADE_CHAIN_ID, to: USDG, data: encodeFunctionData({ abi: erc20Abi, functionName: 'transfer', args: [recipient, wei] }), value: 0n, gas: GAS.USDG };
       const r = await sendWalletCall(from, call);
       if (r.receipt.status !== 'success') throw new Error('The transaction reverted on-chain.');
       setStep({ kind: 'done', hash: r.hash });
@@ -82,9 +89,9 @@ export function WithdrawPanel({ from, balances, onDone }: { from: `0x${string}`;
         <CheckCircle size={40} weight="fill" className="mx-auto text-brand" />
         <p className="mt-2 font-semibold">Sent</p>
         <p className="mt-1 text-sm text-muted">
-          {amount} {asset} to {short(to.trim())}
+          {amount} {label(asset)} to {short(to.trim())}
         </p>
-        <a href={`${EXPLORER}/tx/${step.hash}`} target="_blank" rel="noreferrer" className="mt-3 inline-flex items-center gap-1 text-xs text-muted hover:text-ink">
+        <a href={`${chain.explorer}/tx/${step.hash}`} target="_blank" rel="noreferrer" className="mt-3 inline-flex items-center gap-1 text-xs text-muted hover:text-ink">
           View transaction <ArrowSquareOut size={12} />
         </a>
       </div>
@@ -94,13 +101,13 @@ export function WithdrawPanel({ from, balances, onDone }: { from: `0x${string}`;
     return (
       <div>
         <dl className="space-y-2 rounded-xl border border-white/[0.06] bg-bg p-4 text-sm">
-          <Row k="Send" v={`${amount} ${asset}`} />
+          <Row k="Send" v={`${amount} ${label(asset)}`} />
           <Row k="To" v={<span className="break-all font-mono text-xs">{getAddress(to.trim())}</span>} />
-          <Row k="Network" v="Robinhood Chain (4663)" />
+          <Row k="Network" v={network} />
         </dl>
         <p className="mt-3 flex items-start gap-1.5 text-[11px] leading-relaxed text-risk-medium">
           <Warning size={13} weight="fill" className="mt-px shrink-0" />
-          Transfers can&apos;t be undone. Make sure the address can receive on Robinhood Chain (an exchange deposit address must support this network).
+          Transfers can&apos;t be undone. Make sure the address can receive on {chain.name} (an exchange deposit address must support this network).
         </p>
         {step.kind === 'failed' && <p className="mt-2 text-xs text-risk-high">{step.message}</p>}
         <div className="mt-4 grid grid-cols-2 gap-2">
@@ -124,12 +131,12 @@ export function WithdrawPanel({ from, balances, onDone }: { from: `0x${string}`;
       <div className="grid grid-cols-2 rounded-xl bg-white/[0.04] p-1 text-sm font-semibold">
         {(['ETH', 'USDG'] as const).map((a) => (
           <button key={a} type="button" onClick={() => setAsset(a)} className={`rounded-lg py-1.5 ${asset === a ? 'bg-white/[0.1] text-ink' : 'text-muted'}`}>
-            {a}
+            {label(a)}
           </button>
         ))}
       </div>
       <label className="mt-4 block">
-        <span className="text-xs text-muted">To address (Robinhood Chain)</span>
+        <span className="text-xs text-muted">To address ({chain.name})</span>
         <input
           value={to}
           onChange={(e) => setTo(e.target.value.trim())}

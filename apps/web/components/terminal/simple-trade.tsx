@@ -1,5 +1,6 @@
 'use client';
 
+import { useNativeSymbol } from '@/lib/chain-context';
 import { useChain } from '@/lib/chain-context';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
@@ -55,6 +56,7 @@ function Card({
   /** The page's live position: tells a chain read that lags our own fresh buy apart from a real 0. */
   position?: LivePosition | null;
 }) {
+  const NATIVE = useNativeSymbol();
   const q = useQuickTrade(token);
   const settings = useSettings();
   const ethUsd = useEthUsd();
@@ -205,7 +207,7 @@ function Card({
               ? fresh?.quote
                 ? `≈ ${compact(whole(fresh.quote.amountOut, token.decimals))} ${token.symbol}`
                 : ethUsd
-                  ? `≈ ${(dollars / ethUsd).toFixed(5)} ETH`
+                  ? `≈ ${(dollars / ethUsd).toFixed(5)} ${NATIVE}`
                   : ' '
               : `${compact(whole(amountIn, token.decimals))} ${token.symbol}`
             : 'Enter amount'}
@@ -327,12 +329,13 @@ function noteFor({ token, trade, status }: { token: TradeToken; trade: QuickTrad
 /* ------------------------------------------------------------------ settings behind the gear */
 
 function TradeSettings({ trade, side, token, ethUsd, onClose }: { trade: QuickTrade | null; side: Side; token: TradeToken; ethUsd: number | null; onClose: () => void }) {
+  const NATIVE = useNativeSymbol();
   const s = useSettings();
   const [slip, setSlip] = useState(s.slippagePct === 'auto' ? '' : String(s.slippagePct));
   const [cap, setCap] = useState(String(s.maxTradeEth));
   const q = trade?.quote;
   const outDec = side === 'buy' ? token.decimals : 18;
-  const outSym = side === 'buy' ? token.symbol : 'ETH';
+  const outSym = side === 'buy' ? token.symbol : NATIVE;
   const fmtOut = (v: bigint) => (side === 'buy' ? compact(whole(v, outDec)) : whole(v, 18).toFixed(6));
   const saveCap = () => {
     const n = Number(cap);
@@ -399,7 +402,7 @@ function TradeSettings({ trade, side, token, ethUsd, onClose }: { trade: QuickTr
               aria-label="Maximum ETH per trade"
               className="min-w-0 flex-1 bg-transparent py-2 font-mono text-xs outline-none"
             />
-            <span className="text-xs text-muted">ETH{ethUsd ? ` ≈ ${usd(s.maxTradeEth * ethUsd)}` : ''}</span>
+            <span className="text-xs text-muted">{NATIVE}{ethUsd ? ` ≈ ${usd(s.maxTradeEth * ethUsd)}` : ''}</span>
           </label>
         </Field>
         <Field label="Quote">
@@ -407,11 +410,11 @@ function TradeSettings({ trade, side, token, ethUsd, onClose }: { trade: QuickTr
             <dl className="space-y-1 rounded-xl bg-white/[0.03] p-3 text-xs">
               <Line k="You receive (est.)" v={`${fmtOut(q.amountOut)} ${outSym}`} />
               <Line k={`Min received (${(trade!.slippageBps / 100).toFixed(1)}%)`} v={`${fmtOut(q.minAmountOut)} ${outSym}`} />
-              <Line k={feeLine(q)} v={`${whole(q.fee.feeAmount, 18).toFixed(6)} ETH`} />
-              {q.fee.cashbackAmount > 0n && <Line k="Cashback, paid Sunday" v={`${whole(q.fee.cashbackAmount, 18).toFixed(6)} ETH`} />}
+              <Line k={feeLine(q)} v={`${whole(q.fee.feeAmount, 18).toFixed(6)} ${NATIVE}`} />
+              {q.fee.cashbackAmount > 0n && <Line k="Cashback, paid Sunday" v={`${whole(q.fee.cashbackAmount, 18).toFixed(6)} ${NATIVE}`} />}
               <Line k="Route" v={q.pool.venueFeeLabel} />
               {q.priceImpactBps != null && <Line k="Price impact" v={`${(q.priceImpactBps / 100).toFixed(2)}%`} />}
-              <Line k="Network fee (est.)" v={trade!.gasCostWei ? (ethUsd ? usd(whole(trade!.gasCostWei, 18) * ethUsd) : `${whole(trade!.gasCostWei, 18).toFixed(6)} ETH`) : 'Automatic'} />
+              <Line k="Network fee (est.)" v={trade!.gasCostWei ? (ethUsd ? usd(whole(trade!.gasCostWei, 18) * ethUsd) : `${whole(trade!.gasCostWei, 18).toFixed(6)} ${NATIVE}`) : 'Automatic'} />
               {trade!.calls.length > 1 && <Line k="Transactions" v={`${trade!.calls.length} (the first sell approves the token)`} />}
             </dl>
           ) : (

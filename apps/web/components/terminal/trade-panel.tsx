@@ -1,5 +1,6 @@
 'use client';
 
+import { useNativeSymbol } from '@/lib/chain-context';
 import { useChain } from '@/lib/chain-context';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
@@ -45,6 +46,7 @@ const whole = (v: bigint, decimals: number) => Number(formatUnits(v, decimals));
 
 
 function Panel({ token, priceUsd, position }: { token: TradeToken; priceUsd: number | null; position: LivePosition }) {
+  const NATIVE = useNativeSymbol();
   const q = useQuickTrade(token);
   const settings = useSettings();
   const ethUsd = useEthUsd();
@@ -244,14 +246,14 @@ function Panel({ token, priceUsd, position }: { token: TradeToken; priceUsd: num
         {amountIn > 0n && (
           <div className="flex items-center justify-between rounded-xl bg-white/[0.03] px-3 py-2 font-mono text-xs tabular-nums">
             <span className="text-muted">
-              {side === 'buy' ? `${amount} ETH` : `${compact(whole(amountIn, token.decimals))} ${token.symbol}`}
+              {side === 'buy' ? `${amount} ${NATIVE}` : `${compact(whole(amountIn, token.decimals))} ${token.symbol}`}
             </span>
             <ArrowDown size={12} className="-rotate-90 text-muted" />
             <span>
               {t?.quote && t.quote.request.amountIn === amountIn
                 ? side === 'buy'
                   ? `${compact(whole(t.quote.amountOut, token.decimals))} ${token.symbol}`
-                  : `${units(t.quote.amountOut, 18, 4)} ETH`
+                  : `${units(t.quote.amountOut, 18, 4)} ${NATIVE}`
                 : q.status.kind === 'quoting'
                   ? 'Quoting…'
                   : '—'}
@@ -260,9 +262,9 @@ function Panel({ token, priceUsd, position }: { token: TradeToken; priceUsd: num
         )}
         {t?.quote && t.quote.request.amountIn === amountIn && (
           <dl className="space-y-1 text-[11px]">
-            <Row label={`Min received (${(t.slippageBps / 100).toFixed(1)}%)`} value={side === 'buy' ? `${compact(whole(t.quote.minAmountOut, token.decimals))} ${token.symbol}` : `${units(t.quote.minAmountOut, 18, 5)} ETH`} />
-            <Row label={feeLine(t.quote)} value={`${units(t.quote.fee.feeAmount, 18, 6)} ETH`} />
-            {t.quote.fee.cashbackAmount > 0n && <Row label="Cashback, paid Sunday" value={`${units(t.quote.fee.cashbackAmount, 18, 6)} ETH`} />}
+            <Row label={`Min received (${(t.slippageBps / 100).toFixed(1)}%)`} value={side === 'buy' ? `${compact(whole(t.quote.minAmountOut, token.decimals))} ${token.symbol}` : `${units(t.quote.minAmountOut, 18, 5)} ${NATIVE}`} />
+            <Row label={feeLine(t.quote)} value={`${units(t.quote.fee.feeAmount, 18, 6)} ${NATIVE}`} />
+            {t.quote.fee.cashbackAmount > 0n && <Row label="Cashback, paid Sunday" value={`${units(t.quote.fee.cashbackAmount, 18, 6)} ${NATIVE}`} />}
             {t.quote.priceImpactBps != null && <Row label="Price impact" value={`${(t.quote.priceImpactBps / 100).toFixed(2)}%`} warn={t.quote.priceImpactBps > 500} />}
             {t.calls.length > 1 && <Row label="Transactions" value={`${t.calls.length} (first sell approves)`} />}
           </dl>
@@ -318,13 +320,13 @@ function Panel({ token, priceUsd, position }: { token: TradeToken; priceUsd: num
           <span className="flex items-center gap-1" title="Estimated network fee (gas is set automatically)">
             <GasPump size={12} /> Gas
             {t?.gasCostWei ? (
-              <span className="text-ink">{ethUsd ? usd(whole(t.gasCostWei, 18) * ethUsd) : `${units(t.gasCostWei, 18, 6)} ETH`}</span>
+              <span className="text-ink">{ethUsd ? usd(whole(t.gasCostWei, 18) * ethUsd) : `${units(t.gasCostWei, 18, 6)} ${NATIVE}`}</span>
             ) : (
               <span className="text-ink">Auto</span>
             )}
           </span>
           <span className="ml-auto" title="Per-trade cap (settings)">
-            Cap <span className="text-ink">{settings.maxTradeEth} ETH</span>
+            Cap <span className="text-ink">{settings.maxTradeEth} {NATIVE}</span>
           </span>
         </div>
       </div>
@@ -374,6 +376,7 @@ function PositionStrip({
   onSellAll: () => void;
   onShare: () => void;
 }) {
+  const NATIVE = useNativeSymbol();
   const [unit, setUnit] = useState<'usd' | 'eth'>('usd');
   const [balAs, setBalAs] = useState<'usd' | 'token'>('usd');
   const n = positionNumbers(token, bal, position, priceUsd);
@@ -404,7 +407,7 @@ function PositionStrip({
         <div className="flex rounded-md bg-white/[0.04] p-0.5 font-mono text-[10px]">
           {(['usd', 'eth'] as const).map((u) => (
             <button key={u} type="button" onClick={() => setUnit(u)} className={`rounded px-1.5 py-px ${unit === u ? 'bg-white/10 text-ink' : 'text-muted hover:text-ink'}`}>
-              {u === 'usd' ? '$' : 'ETH'}
+              {u === 'usd' ? '$' : NATIVE}
             </button>
           ))}
         </div>
@@ -461,6 +464,7 @@ function Stat({
 /* ------------------------------------------------------------------ inputs */
 
 function BuyInputs({ preset, amount, setAmount, maxTradeEth }: { preset: TradePreset; amount: string; setAmount: (v: string) => void; maxTradeEth: number }) {
+  const NATIVE = useNativeSymbol();
   return (
     <div className="space-y-2">
       <div className="grid grid-cols-4 gap-1.5">
@@ -475,7 +479,7 @@ function BuyInputs({ preset, amount, setAmount, maxTradeEth }: { preset: TradePr
           </button>
         ))}
       </div>
-      <AmountInput value={amount} onChange={setAmount} suffix="ETH" label="ETH to spend" hint={Number(amount) > maxTradeEth ? `Above your ${maxTradeEth} ETH cap` : undefined} />
+      <AmountInput value={amount} onChange={setAmount} suffix={NATIVE} label={`${NATIVE} to spend`} hint={Number(amount) > maxTradeEth ? `Above your ${maxTradeEth} ${NATIVE} cap` : undefined} />
     </div>
   );
 }
@@ -501,6 +505,7 @@ function SellInputs({
   priceUsd: number | null;
   ethUsd: number | null;
 }) {
+  const NATIVE = useNativeSymbol();
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(preset.sell.map(String));
   useEffect(() => setDraft(preset.sell.map(String)), [preset.sell]);
@@ -568,14 +573,14 @@ function SellInputs({
               <span
                 key={i}
                 className="truncate text-center"
-                title={`${p}%: ${units(part(p), token.decimals, 2)} ${token.symbol}${e != null ? ` ≈ ${e.toPrecision(3)} ETH` : ''}`}
+                title={`${p}%: ${units(part(p), token.decimals, 2)} ${token.symbol}${e != null ? ` ≈ ${e.toPrecision(3)} ${NATIVE}` : ''}`}
               >
                 {compact(whole(part(p), token.decimals))}
                 <br />≈{e != null ? (e >= 1 ? e.toFixed(2) : Number(e.toPrecision(2)).toString()) : '—'}
               </span>
             );
           })}
-          <span className="w-[30px] self-end text-center">ETH</span>
+          <span className="w-[30px] self-end text-center">{NATIVE}</span>
         </div>
       )}
       <AmountInput
@@ -682,6 +687,7 @@ function WalletChip({ wallet }: { wallet: Address }) {
 /* ------------------------------------------------------------------ preset editor */
 
 function PresetEditor({ settings, onClose }: { settings: TradeSettings; onClose: () => void }) {
+  const NATIVE = useNativeSymbol();
   const [which, setWhich] = useState<0 | 1 | 2>(settings.activePreset);
   const [drafts, setDrafts] = useState(() =>
     settings.presets.map((p) => ({ buy: [...p.buy], sell: p.sell.map(String), slip: p.slippagePct === 'auto' ? '' : String(p.slippagePct), auto: p.slippagePct === 'auto' })),
@@ -711,7 +717,7 @@ function PresetEditor({ settings, onClose }: { settings: TradeSettings; onClose:
           ))}
         </div>
         <fieldset>
-          <legend className="mb-1 text-xs text-muted">Buy amounts (ETH)</legend>
+          <legend className="mb-1 text-xs text-muted">Buy amounts ({NATIVE})</legend>
           <div className="grid grid-cols-4 gap-1.5">
             {d.buy.map((v, i) => (
               <input
@@ -767,7 +773,7 @@ function PresetEditor({ settings, onClose }: { settings: TradeSettings; onClose:
         </fieldset>
         <p className="text-[11px] leading-relaxed text-muted">
           <GasPump size={12} className="mr-1 inline align-[-2px]" />
-          Gas is set automatically. The per-trade cap ({settings.maxTradeEth} ETH) is in{' '}
+          Gas is set automatically. The per-trade cap ({settings.maxTradeEth} {NATIVE}) is in{' '}
           <Link href="/settings" className="underline hover:text-ink" onClick={onClose}>
             settings
           </Link>

@@ -3,7 +3,7 @@
 import { useState } from 'react';
 import { ArrowSquareOut, Bank, Check, Copy, CreditCard, Shuffle, Warning } from '@phosphor-icons/react';
 import { USDG } from '@/lib/balances';
-import { EXPLORER } from '@/lib/format';
+import { useChain } from '@/lib/chain-context';
 
 /**
  * Own-profile funding (the Deposit modal). Only options verified to reach Robinhood Chain (4663) are shown
@@ -21,9 +21,11 @@ const MOONPAY_URL = 'https://www.moonpay.com/buy';
 /** Deposit modal body: the address, the chain warning, and every verified way to fund it. */
 export function DepositPanel({ address }: { address: `0x${string}` | null }) {
   const [copied, setCopied] = useState(false);
+  const chain = useChain();
+  const elysium = chain.slug === 'elysium';
   return (
     <div>
-      <div className="text-[11px] text-muted">Your Rushr wallet on Robinhood Chain</div>
+      <div className="text-[11px] text-muted">Your Rushr wallet on {chain.name}</div>
       {address ? (
         <div className="mt-1.5 flex flex-wrap items-center gap-2">
           <span className="min-w-0 flex-1 break-all rounded-xl border border-white/[0.06] bg-bg px-3 py-2 font-mono text-[13px]">{address}</span>
@@ -39,7 +41,7 @@ export function DepositPanel({ address }: { address: `0x${string}` | null }) {
           >
             {copied ? <Check size={15} /> : <Copy size={15} />} {copied ? 'Copied' : 'Copy'}
           </button>
-          <a href={`${EXPLORER}/address/${address}`} target="_blank" rel="noreferrer" className="rounded-xl border border-white/[0.08] p-2 text-muted hover:text-ink" title="Open in explorer">
+          <a href={`${chain.explorer}/address/${address}`} target="_blank" rel="noreferrer" className="rounded-xl border border-white/[0.08] p-2 text-muted hover:text-ink" title="Open in explorer">
             <ArrowSquareOut size={16} />
           </a>
         </div>
@@ -48,8 +50,40 @@ export function DepositPanel({ address }: { address: `0x${string}` | null }) {
       )}
       <p className="mt-2 flex items-start gap-1.5 text-[11px] leading-relaxed text-risk-medium">
         <Warning size={13} className="mt-px shrink-0" weight="fill" />
-        Only send ETH or USDG on Robinhood Chain (chain ID 4663). Funds sent on another network won&apos;t arrive.
+        {elysium
+          ? 'Only send HYPE or USDC on Elysium (chain ID 99901). Funds sent on another network won\u2019t arrive.'
+          : 'Only send ETH or USDG on Robinhood Chain (chain ID 4663). Funds sent on another network won\u2019t arrive.'}
       </p>
+      {elysium ? <ElysiumFunding /> : <RobinhoodFunding address={address} />}
+    </div>
+  );
+}
+
+/**
+ * Elysium: the same wallet address as on Robinhood Chain. We list no bridge yet: none has been checked the way the
+ * Robinhood Chain options were, so this points to Kinetiq's own guide only.
+ */
+function ElysiumFunding() {
+  return (
+    <>
+      <h3 className="mt-5 text-sm font-semibold">Ways to add funds</h3>
+      <div className="mt-2 space-y-2">
+        <Option
+          icon={Shuffle}
+          title="Bridge to Elysium"
+          body="Follow Kinetiq's official guide to move HYPE onto Elysium, then send it to your address above. It's the same address as your Rushr wallet on Robinhood Chain."
+          actions={<ExtLink href={ELYSIUM_GUIDE_URL}>Kinetiq&apos;s Elysium guide</ExtLink>}
+        />
+      </div>
+    </>
+  );
+}
+
+const ELYSIUM_GUIDE_URL = 'https://elysium.kinetiq.xyz/docs/connecting-to-elysium';
+
+function RobinhoodFunding({ address }: { address: `0x${string}` | null }) {
+  return (
+    <>
 
       <h3 className="mt-5 text-sm font-semibold">Ways to add funds</h3>
       <div className="mt-2 space-y-2">
@@ -99,7 +133,7 @@ export function DepositPanel({ address }: { address: `0x${string}` | null }) {
           </div>
         </details>
       </div>
-    </div>
+    </>
   );
 }
 

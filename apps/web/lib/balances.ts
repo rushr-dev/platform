@@ -2,19 +2,22 @@
 
 import { useEffect, useState } from 'react';
 import { createPublicClient, erc20Abi, type Address } from 'viem';
-import { robinhoodChain } from '@rushr/trade';
+import { TRADE_ADDRESSES, viemChainOf } from '@rushr/trade';
+import { TRADE_CHAIN_ID } from './trade-chain';
 import { rpcTransport } from './rpc';
 
 /**
- * Wallet balances, read through our Alchemy proxy with Robinhood Chain's public RPC as the fallback (lib/rpc.ts).
- * The same client serves quotes, simulations and sends in the trade code.
+ * Wallet balances on this page load's chain, read through our Alchemy proxy (lib/rpc.ts). The same client serves
+ * quotes, simulations and sends in the trade code. `eth` is the native balance (ETH, HYPE) and `usdg` the chain's
+ * stablecoin (USDG, USDC).
  */
 
-export const USDG: Address = '0x5fc5360d0400a0fd4f2af552add042d716f1d168';
+/** The chain's main stablecoin (USDG on Robinhood Chain, USDC on Elysium). Read after lib/trade-chain set the chain. */
+export const USDG: Address = TRADE_ADDRESSES.usdg;
 const REFRESH_MS = 15_000;
 
 let client: ReturnType<typeof createPublicClient> | null = null;
-export const publicClient = () => (client ??= createPublicClient({ chain: robinhoodChain, transport: rpcTransport(), batch: { multicall: true } }));
+export const publicClient = () => (client ??= createPublicClient({ chain: viemChainOf(TRADE_CHAIN_ID), transport: rpcTransport(), batch: { multicall: true } }));
 
 export interface Balances {
   eth: bigint;

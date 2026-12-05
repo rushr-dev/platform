@@ -1,5 +1,6 @@
 'use client';
 
+import { useNativeSymbol } from '@/lib/chain-context';
 import { useChain } from '@/lib/chain-context';
 import { useEffect, useMemo, useState } from 'react';
 import { erc20Abi, formatUnits, parseEther, parseUnits } from 'viem';
@@ -30,6 +31,7 @@ function fmt(v: bigint, decimals: number, max = 6) {
 }
 
 function TradeBoxInner({ token }: { token: TradeToken }) {
+  const NATIVE = useNativeSymbol();
   const q = useQuickTrade(token);
   const settings = q.settings;
   const [side, setSide] = useState<'buy' | 'sell'>('buy');
@@ -78,7 +80,7 @@ function TradeBoxInner({ token }: { token: TradeToken }) {
     }
   };
   const outDecimals = side === 'buy' ? token.decimals : 18;
-  const outSymbol = side === 'buy' ? token.symbol : 'ETH';
+  const outSymbol = side === 'buy' ? token.symbol : NATIVE;
   const needsAck = t?.blockers.some((b) => b.code === 'RISK_ACK_REQUIRED');
 
   return (
@@ -101,7 +103,7 @@ function TradeBoxInner({ token }: { token: TradeToken }) {
             </button>
           ))}
         </div>
-        <Link href="/settings" className="ml-auto rounded-lg px-2 py-1 text-xs text-muted hover:text-ink" title={`Cap ${settings.maxTradeEth} ETH · slippage ${typeof settings.slippagePct === 'number' ? `${settings.slippagePct}%` : 'auto'}`}>
+        <Link href="/settings" className="ml-auto rounded-lg px-2 py-1 text-xs text-muted hover:text-ink" title={`Cap ${settings.maxTradeEth} ${NATIVE} · slippage ${typeof settings.slippagePct === 'number' ? `${settings.slippagePct}%` : 'auto'}`}>
           Settings
         </Link>
       </div>
@@ -112,10 +114,10 @@ function TradeBoxInner({ token }: { token: TradeToken }) {
           value={amount}
           onChange={(e) => setAmount(e.target.value.replace(',', '.'))}
           placeholder={side === 'buy' ? '0.0 ETH' : `0 ${token.symbol}`}
-          aria-label={side === 'buy' ? 'ETH to spend' : `${token.symbol} to sell`}
+          aria-label={side === 'buy' ? `${NATIVE} to spend` : `${token.symbol} to sell`}
           className="min-w-0 flex-1 rounded-xl border border-line bg-surface-2 px-3 py-2 font-mono tabular-nums outline-none focus:border-brand/60"
         />
-        <span className="text-xs text-muted">{side === 'buy' ? 'ETH' : token.symbol}</span>
+        <span className="text-xs text-muted">{side === 'buy' ? NATIVE : token.symbol}</span>
       </div>
       <div className="mt-2 flex flex-wrap gap-1">
         {side === 'buy'
@@ -137,7 +139,7 @@ function TradeBoxInner({ token }: { token: TradeToken }) {
             ))}
         {bal && (
           <span className="ml-auto self-center font-mono text-[11px] text-muted">
-            {side === 'buy' ? `${fmt(bal.eth, 18, 4)} ETH` : `${fmt(bal.token, token.decimals, 2)} ${token.symbol}`}
+            {side === 'buy' ? `${fmt(bal.eth, 18, 4)} ${NATIVE}` : `${fmt(bal.token, token.decimals, 2)} ${token.symbol}`}
           </span>
         )}
       </div>
@@ -146,8 +148,8 @@ function TradeBoxInner({ token }: { token: TradeToken }) {
         <dl className="mt-3 space-y-1 text-xs">
           <Row label="You receive (est.)" value={`${fmt(t.quote.amountOut, outDecimals)} ${outSymbol}`} />
           <Row label={`Min received (${(t.slippageBps / 100).toFixed(1)}% slippage)`} value={`${fmt(t.quote.minAmountOut, outDecimals)} ${outSymbol}`} />
-          <Row label={feeLine(t.quote)} value={`${fmt(t.quote.fee.feeAmount, 18)} ETH`} />
-          {t.quote.fee.cashbackAmount > 0n && <Row label="Cashback, paid Sunday" value={`${fmt(t.quote.fee.cashbackAmount, 18)} ETH`} />}
+          <Row label={feeLine(t.quote)} value={`${fmt(t.quote.fee.feeAmount, 18)} ${NATIVE}`} />
+          {t.quote.fee.cashbackAmount > 0n && <Row label="Cashback, paid Sunday" value={`${fmt(t.quote.fee.cashbackAmount, 18)} ${NATIVE}`} />}
           <Row label="Route" value={t.quote.pool.venueFeeLabel} />
           {t.calls.length > 1 && <Row label="Transactions" value={`${t.calls.length} (first sell approves the token)`} />}
         </dl>
@@ -182,7 +184,7 @@ function TradeBoxInner({ token }: { token: TradeToken }) {
       <Status status={q.status} />
       <PairHeldNote q={q} />
       <p className="mt-2 text-[11px] leading-snug text-muted">
-        Trades are signed in your own Rushr wallet without a confirmation popup, up to your per-trade cap ({settings.maxTradeEth} ETH). Non-custodial: export your key any time.
+        Trades are signed in your own Rushr wallet without a confirmation popup, up to your per-trade cap ({settings.maxTradeEth} {NATIVE}). Non-custodial: export your key any time.
       </p>
     </section>
   );

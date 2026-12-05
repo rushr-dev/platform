@@ -1,5 +1,6 @@
 'use client';
 
+import { useNativeSymbol } from '@/lib/chain-context';
 import { useChain } from '@/lib/chain-context';
 import { useMemo, useState } from 'react';
 import { parseEther } from 'viem';
@@ -29,6 +30,7 @@ export function QuickBuyButton({ token, amountEth, amountUsd, variant = 'solid' 
 }
 
 function QuickBuyInner({ token, amountEth, amountUsd, variant }: { token: TradeToken; amountEth?: string; amountUsd?: number; variant: 'solid' | 'subtle' }) {
+  const NATIVE = useNativeSymbol();
   const q = useQuickTrade(token);
   const [note, setNote] = useState<string | null>(null);
   const ethUsd = useEthUsd();
@@ -59,7 +61,7 @@ function QuickBuyInner({ token, amountEth, amountUsd, variant }: { token: TradeT
   const ackNeeded = q.trade?.blockers.some((b) => b.code === 'RISK_ACK_REQUIRED');
   const failedNote = q.status.kind === 'failed' ? (ackNeeded ? 'High risk: open the token page to confirm "I understand" first.' : q.status.message) : null;
 
-  const label = q.status.kind === 'success' ? 'Bought' : q.status.kind === 'pending' ? 'Sent' : q.status.kind === 'failed' ? 'Retry' : busy ? '…' : variant === 'subtle' || amountUsd != null ? shown : `${eth} ETH`;
+  const label = q.status.kind === 'success' ? 'Bought' : q.status.kind === 'pending' ? 'Sent' : q.status.kind === 'failed' ? 'Retry' : busy ? '…' : variant === 'subtle' || amountUsd != null ? shown : `${eth} ${NATIVE}`;
   return (
     <span className="relative inline-flex">
       <button
@@ -70,8 +72,8 @@ function QuickBuyInner({ token, amountEth, amountUsd, variant }: { token: TradeT
         onFocus={() => setHot(true)}
         onBlur={() => setHot(false)}
         disabled={busy}
-        title={note ?? failedNote ?? (q.status.kind === 'success' ? `Confirmed in ${(q.status.ms / 1000).toFixed(1)}s` : `Quick buy ${amountUsd != null ? `$${amountUsd} (≈ ${Number(eth).toFixed(5)} ETH)` : `${eth} ETH`} of ${token.symbol}`)}
-        aria-label={`Quick buy ${amountUsd != null ? `$${amountUsd}` : `${eth} ETH`} of ${token.symbol}`}
+        title={note ?? failedNote ?? (q.status.kind === 'success' ? `Confirmed in ${(q.status.ms / 1000).toFixed(1)}s` : `Quick buy ${amountUsd != null ? `$${amountUsd} (≈ ${Number(eth).toFixed(5)} ${NATIVE})` : `${eth} ${NATIVE}`} of ${token.symbol}`)}
+        aria-label={`Quick buy ${amountUsd != null ? `$${amountUsd}` : `${eth} ${NATIVE}`} of ${token.symbol}`}
         className={`rounded-lg px-2 py-1 font-mono text-[11px] font-semibold transition disabled:opacity-50 ${
           q.status.kind === 'success' ? 'bg-brand/20 text-brand' : q.status.kind === 'pending' ? 'bg-brand/20 text-brand' : q.status.kind === 'failed' || note ? 'bg-risk-high/20 text-risk-high' : variant === 'subtle' ? 'bg-brand/15 text-brand hover:bg-brand/25' : 'bg-go text-bg hover:brightness-110'
         }`}

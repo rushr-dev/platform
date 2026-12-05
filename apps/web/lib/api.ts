@@ -146,8 +146,9 @@ export const getStats = () => get<Stats>('/stats', 30);
 export type TrendCard = TokenCard & { trend?: { volume1h: number; trades1h: number; calls1h: number; featured: boolean } };
 
 /** First screen of the trenches' left tabs, server-rendered so they show before the page's scripts boot. */
-export const getLatestCalls = async (limit = 12) =>
-  (await get<{ items?: import('./callouts').Callout[] }>(`/v1/feed?limit=${limit}`, 0, 3_000, HOME_API_URL))?.items ?? [];
+/** The latest calls on a chain (default Robinhood Chain), from the home API where all calls live. */
+export const getLatestCalls = async (limit = 12, chain: string = HOME_CHAIN.slug) =>
+  (await get<{ items?: import('./callouts').Callout[] }>(`/v1/feed?limit=${limit}&chain=${chain}`, 0, 3_000, HOME_API_URL))?.items ?? [];
 export const getTrending = async (limit = 15, base = API_URL) =>
   ((await get<{ tokens?: TrendCard[] }>('/tokens/trending', 0, 3_000, base))?.tokens ?? []).slice(0, limit);
 export const getToken = (address: string) => get<TokenCard>(`/tokens/${address}`, 60);

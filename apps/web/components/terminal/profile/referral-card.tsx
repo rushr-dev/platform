@@ -40,7 +40,7 @@ export function ReferralCard() {
   const earned =
     data?.usd.earned != null
       ? dollars(data.usd.earned)
-      : (data?.earned ?? []).map((e) => `${fmtUnits(BigInt(e.amount), e.fee_token === ETH ? 18 : 6, e.fee_token === ETH ? 6 : 2)} ${e.fee_token === ETH ? 'ETH' : 'USDG'}`).join(' + ') || '$0.00';
+      : (data?.earned ?? []).map((e) => `${fmtUnits(BigInt(e.amount), e.fee_token === ETH ? 18 : 6, e.fee_token === ETH ? 6 : 2)} ${e.fee_token === ETH ? (e.chain_id === 99901 ? 'HYPE' : 'ETH') : e.chain_id === 99901 ? 'USDC' : 'USDG'}`).join(' + ') || '$0.00';
 
   return (
     <section className="rounded-2xl border border-white/[0.06] bg-surface p-4">

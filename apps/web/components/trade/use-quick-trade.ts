@@ -34,9 +34,10 @@ import {
   type TokenSafety,
   type WalletCall,
 } from '@rushr/trade';
-import { HOME_API_URL } from '@/lib/api';
+import { API_URL, HOME_API_URL } from '@/lib/api';
 import { auth, useAuth } from '@/lib/auth';
 import { publicClient } from '@/lib/balances';
+import { TRADE_CHAIN_ID } from '@/lib/trade-chain';
 import { useSettings, type TradeSettings } from '@/lib/settings';
 import { useRiskAck } from './risk-ack';
 import { SHOW_RISK } from '@/lib/risk-labels';
@@ -178,7 +179,7 @@ export async function recordTrade(txHash: Hex, extra: { feeTxHash?: Hex; curveTx
         // `feeTxHash`: the follow-up fee transfer of a curve trade (same endpoint, same trade). Pair trades:
         // `txHash` is the Universal Router leg (the fee), `curveTxHash` the curve leg.
         body: JSON.stringify({
-          txHash, chainId: 4663, source: { kind: 'web' },
+          txHash, chainId: TRADE_CHAIN_ID, source: { kind: 'web' },
           ...(extra.feeTxHash ? { feeTxHash: extra.feeTxHash } : {}),
           ...(extra.curveTxHash ? { curveTxHash: extra.curveTxHash } : {}),
           ...(extra.pairRoute ? { pairRoute: true } : {}),
@@ -233,7 +234,7 @@ function poolsFor(token: TradeToken, trader: Address): Promise<PoolSet> {
   const hit = poolCache.get(k);
   if (hit && Date.now() - hit.at < POOLS_TTL_MS) return hit.pools;
   const pools = (async () => {
-    const apiPools = await fetchApiPools(token.address, { apiUrl: HOME_API_URL });
+    const apiPools = await fetchApiPools(token.address, { apiUrl: API_URL });
     const pools = await discoverPools(chainClient(), token.address, {
       mainPool: token.mainPool ?? null,
       createdBlock: token.createdBlock ? BigInt(token.createdBlock) : undefined,
@@ -251,7 +252,7 @@ function dropPools(token: Address) {
   poolCache.delete(token.toLowerCase());
 }
 
-const pairApiPools = (t: Address) => fetchApiPools(t, { apiUrl: HOME_API_URL });
+const pairApiPools = (t: Address) => fetchApiPools(t, { apiUrl: API_URL });
 
 /** Pair token left in the wallet by a pair trade that stopped between its two legs. */
 export interface PairHeld {
@@ -555,7 +556,7 @@ export function useQuickTrade(tokenArg: TradeToken) {
             const amount = after > u.before ? after - u.before : 0n;
             if (amount > 0n) {
               setStatus({ kind: 'sending', step: total + 1, total: total + 1, label: 'unwrap WETH' });
-              await sendWithRetry(pipe, { label: 'unwrap WETH', chainId: 4663, to: u.weth, data: unwrapWethData(amount), value: 0n, gas: 80_000n }, () => undefined);
+              await sendWithRetry(pipe, { label: 'unwrap WETH', chainId: TRADE_CHAIN_ID, to: u.weth, data: unwrapWethData(amount), value: 0n, gas: 80_000n }, () => undefined);
             }
           } catch (err) {
             console.warn('QHooks sell: unwrapping WETH failed; it stays in the wallet as WETH', err);

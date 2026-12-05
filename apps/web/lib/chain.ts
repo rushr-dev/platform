@@ -13,6 +13,8 @@
 export type ChainSlug = 'robinhood' | 'elysium';
 
 export interface WebChain {
+  /** EVM chain id (4663, 99901). */
+  id: number;
   slug: ChainSlug;
   name: string;
   /** Short label for the chain menu. */
@@ -39,6 +41,7 @@ export const CHAIN_COOKIE = 'rushr_chain';
 
 export const CHAINS: Record<ChainSlug, WebChain> = {
   robinhood: {
+    id: 4663,
     slug: 'robinhood',
     name: 'Robinhood Chain',
     short: 'Robinhood',
@@ -59,6 +62,7 @@ export const CHAINS: Record<ChainSlug, WebChain> = {
     color: '#CCFF00',
   },
   elysium: {
+    id: 99901,
     slug: 'elysium',
     name: 'Elysium',
     short: 'Elysium',
@@ -72,7 +76,8 @@ export const CHAINS: Record<ChainSlug, WebChain> = {
     },
     explorer: 'https://elysium.kinetiq.xyz/explorer',
     dexscreener: null,
-    readOnly: true,
+    // Trading on Elysium turns on with NEXT_PUBLIC_ELYSIUM_TRADING=1 (its ledger, fees and cashback must be live first).
+    readOnly: process.env.NEXT_PUBLIC_ELYSIUM_TRADING !== '1',
     apiUrl: process.env.NEXT_PUBLIC_API_URL_ELYSIUM ?? 'https://api-elysium.rushr.trade',
     launchpads: ['montra', 'uniswap-v4'],
     color: '#7DD3C0',

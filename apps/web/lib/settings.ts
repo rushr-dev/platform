@@ -1,6 +1,7 @@
 'use client';
 
 import { useSyncExternalStore } from 'react';
+import { CHAIN } from './chain';
 
 /**
  * Trading preferences, kept in this browser for the beta (server-side settings can replace the
@@ -47,7 +48,7 @@ export interface TradeSettings {
   proMode: boolean;
 }
 
-export const DEFAULT_SETTINGS: TradeSettings = {
+const ROBINHOOD_DEFAULTS: TradeSettings = {
   buyPresets: ['0.01', '0.05', '0.1', '0.5'],
   sellPresets: [5, 25, 50, 100],
   quickBuy: '0.01',
@@ -66,8 +67,34 @@ export const DEFAULT_SETTINGS: TradeSettings = {
   proMode: false,
 };
 
-/** Hard bounds the settings page enforces. */
-export const LIMITS = { slippagePct: [0.1, 50], maxTradeEth: [0.001, 5], quickBuyUsd: [1, 10000] } as const;
+/**
+ * Elysium settings are kept apart (their own storage key below): amounts there are in HYPE, worth about 1/25 of
+ * an ETH, so an ETH cap or ETH presets would be the wrong size. Same shape, HYPE-sized defaults.
+ */
+const ELYSIUM_DEFAULTS: TradeSettings = {
+  ...ROBINHOOD_DEFAULTS,
+  buyPresets: ['0.25', '1', '2.5', '10'],
+  quickBuy: '0.25',
+  quickBuy2: '1',
+  // About the same dollar size as Robinhood's 0.25 ETH cap.
+  maxTradeEth: 10,
+  presets: [
+    { buy: ['0.25', '1', '2.5', '10'], sell: [5, 25, 50, 100], slippagePct: 'auto' },
+    { buy: ['0.5', '2.5', '5', '10'], sell: [10, 25, 50, 100], slippagePct: 'auto' },
+    { buy: ['0.1', '0.25', '0.5', '1'], sell: [25, 50, 75, 100], slippagePct: 'auto' },
+  ],
+};
+
+const ELYSIUM = CHAIN.slug === 'elysium';
+/** Defaults for this page load's chain (amounts in its native token). */
+export const DEFAULT_SETTINGS: TradeSettings = ELYSIUM ? ELYSIUM_DEFAULTS : ROBINHOOD_DEFAULTS;
+
+/** Hard bounds the settings page enforces (`maxTradeEth` is in the chain's native token). */
+export const LIMITS = {
+  slippagePct: [0.1, 50],
+  maxTradeEth: (ELYSIUM ? [0.05, 200] : [0.001, 5]) as readonly [number, number],
+  quickBuyUsd: [1, 10000],
+} as const;
 
 /** Dollar quick-buy choices offered in the trenches toolbar (any other amount can be typed). */
 export const QUICK_USD_PRESETS = [10, 50, 100, 500] as const;
@@ -77,9 +104,10 @@ export const QUICK_USD_PRESETS = [10, 50, 100, 500] as const;
  * defaults (every quick-buy change wrote the whole object), so only presets and the quick-buy
  * amount carry over; slippage and cap start from the new defaults.
  */
-const KEY = 'rushr.settings.v2';
-const V1_KEY = 'rushr.settings';
-const LEGACY_QUICK_KEY = 'rushr.quickbuy';
+const KEY = ELYSIUM ? 'rushr.settings.v2.elysium' : 'rushr.settings.v2';
+// Pre-v2 saves are Robinhood Chain's only; on Elysium they're ignored (keys that never exist there).
+const V1_KEY = ELYSIUM ? 'rushr.settings.elysium.v1-unused' : 'rushr.settings';
+const LEGACY_QUICK_KEY = ELYSIUM ? 'rushr.quickbuy.elysium' : 'rushr.quickbuy';
 
 let current: TradeSettings = DEFAULT_SETTINGS;
 let loaded = false;

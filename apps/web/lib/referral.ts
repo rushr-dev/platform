@@ -84,7 +84,7 @@ export interface Referrals {
   traded: number;
   trades: number;
   referees: { handle: string; kind: 'human' | 'agent'; joinedAt: string }[];
-  earned: { fee_token: string; amount: string }[];
+  earned: { chain_id?: number; fee_token: string; amount: string }[];
   usd: { ethUsd: number | null; earned: number | null };
   payout: { schedule: 'weekly'; next: string; weekday: string };
 }

@@ -5,6 +5,7 @@ import { useAuth } from '@/lib/auth';
 import { fmtUnits } from '@/lib/balances';
 import { useCashback, type CashbackRow } from '@/lib/cashback';
 import { EXPLORER } from '@/lib/format';
+import { CHAINS } from '@/lib/chain';
 
 /**
  * Own profile: the member's cashback, in dollars. 30% of every Rushr fee they pay comes back: it builds up with
@@ -13,10 +14,12 @@ import { EXPLORER } from '@/lib/format';
  */
 const ETH = '0x0000000000000000000000000000000000000000';
 const isEth = (t: string) => t.toLowerCase() === ETH;
-const tokenAmt = (raw: bigint, t: string) => `${fmtUnits(raw, isEth(t) ? 18 : 6, isEth(t) ? 6 : 2) || '0'} ${isEth(t) ? 'ETH' : 'USDG'}`;
+/** Fee token 0x0 is the chain's native token: ETH on Robinhood Chain, HYPE on Elysium (99901). */
+const symbolOf = (t: string, chainId = 4663) => (isEth(t) ? (chainId === 99901 ? 'HYPE' : 'ETH') : chainId === 99901 ? 'USDC' : 'USDG');
+const tokenAmt = (raw: bigint, t: string, chainId?: number) => `${fmtUnits(raw, isEth(t) ? 18 : 6, isEth(t) ? 6 : 2) || '0'} ${symbolOf(t, chainId)}`;
 /** Fallback when the ETH price is unknown: the token amounts, e.g. "0.0012 ETH + 0.40 USDG". */
 const tokens = (rows: CashbackRow[], pick: (r: CashbackRow) => bigint) => {
-  const parts = rows.filter((r) => pick(r) > 0n).map((r) => tokenAmt(pick(r), r.fee_token));
+  const parts = rows.filter((r) => pick(r) > 0n).map((r) => tokenAmt(pick(r), r.fee_token, r.chain_id));
   return parts.length ? parts.join(' + ') : '$0.00';
 };
 /** $0.08, and "<$0.01" for anything above zero that rounds away. */
@@ -82,16 +85,16 @@ export function CashbackCard() {
           {paidOut.length > 0 && (
             <ul className="mt-3 space-y-1 text-xs">
               {paidOut.map((p) => (
-                <li key={`${p.batch}${p.fee_token}`} className="flex items-center justify-between text-muted">
-                  <span>{payoutDay(p.batch)}</span>
-                  <a href={`${EXPLORER}/tx/${p.tx_hash}`} target="_blank" rel="noreferrer" className="flex items-center gap-1 font-mono text-ink hover:text-brand">
-                    {p.usd != null ? dollars(p.usd) : tokenAmt(BigInt(p.amount), p.fee_token)} <ArrowSquareOut size={11} />
+                <li key={`${p.batch}${p.chain_id ?? 4663}${p.fee_token}`} className="flex items-center justify-between text-muted">
+                  <span>{payoutDay(p.batch.replace(/-elysium$/, ''))}</span>
+                  <a href={`${p.chain_id === 99901 ? CHAINS.elysium.explorer : EXPLORER}/tx/${p.tx_hash}`} target="_blank" rel="noreferrer" className="flex items-center gap-1 font-mono text-ink hover:text-brand">
+                    {p.usd != null ? dollars(p.usd) : tokenAmt(BigInt(p.amount), p.fee_token, p.chain_id)} <ArrowSquareOut size={11} />
                   </a>
                 </li>
               ))}
             </ul>
           )}
-          <p className="mt-3 text-[11px] text-muted">Dollar amounts at today&apos;s ETH price; paid in the ETH or USDG you paid the fee in.</p>
+          <p className="mt-3 text-[11px] text-muted">Dollar amounts at today&apos;s prices; paid in the token you paid the fee in (ETH or USDG on Robinhood Chain, HYPE on Elysium).</p>
         </>
       )}
     </section>

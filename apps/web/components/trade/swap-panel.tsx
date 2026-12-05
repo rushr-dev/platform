@@ -16,7 +16,7 @@ import {
   isTradeError,
   probeTokenSafety,
   resolveConfig,
-  robinhoodChain,
+  viemChainOf,
   simulateSwap,
   TRADE_ADDRESSES,
   type BuiltSwap,
@@ -25,7 +25,8 @@ import {
   type SwapSimulation,
   type TokenSafety,
 } from '@rushr/trade';
-import { HOME_API_URL } from '@/lib/api';
+import { API_URL } from '@/lib/api';
+import { TRADE_CHAIN_ID } from '@/lib/trade-chain';
 import { short } from '@/lib/format';
 import { requestAccount, useInjectedWallets, type InjectedWallet } from './wallet';
 import { TradeBox } from './trade-box';
@@ -35,7 +36,7 @@ import { TradeBox } from './trade-box';
  * (eth_call / eth_simulateV1). This component never asks the wallet to sign or send anything.
  */
 
-const client = createPublicClient({ chain: robinhoodChain, transport: rpcTransport(), batch: { multicall: true } }) as PublicClient;
+const client = createPublicClient({ chain: viemChainOf(TRADE_CHAIN_ID), transport: rpcTransport(), batch: { multicall: true } }) as PublicClient;
 // Placeholder fee config (see docs/trading.md): 1% to a placeholder treasury. Signing is refused until it is set.
 const cfg = resolveConfig();
 /** Used when no wallet is connected: an empty address, funded only inside the simulation. */
@@ -96,7 +97,7 @@ export function SwapPanel({ initialToken }: { initialToken: string }) {
     setToken(null);
     if (!tokenAddress) return;
     let cancelled = false;
-    fetch(`${HOME_API_URL}/tokens/${tokenAddress}`)
+    fetch(`${API_URL}/tokens/${tokenAddress}`)
       .then((r) => (r.ok ? (r.json() as Promise<TokenInfo>) : null))
       .then((t: TokenInfo | null | undefined) => !cancelled && setToken(t ?? { symbol: short(tokenAddress), name: '', decimals: 18 }))
       .catch(() => !cancelled && setToken({ symbol: short(tokenAddress), name: '', decimals: 18 }));
@@ -129,7 +130,7 @@ export function SwapPanel({ initialToken }: { initialToken: string }) {
     setVenueNote(null);
     try {
       // Pool keys from the indexer (incl. hooked v4 pools); null until the endpoint is deployed.
-      const apiPools = await fetchApiPools(tokenAddress, { apiUrl: HOME_API_URL });
+      const apiPools = await fetchApiPools(tokenAddress, { apiUrl: API_URL });
       if (apiPools) setVenueNote(unroutableNote(hintsFromApiPools(apiPools, quoteAsset)));
       const r = await findBestRoute(
         client,

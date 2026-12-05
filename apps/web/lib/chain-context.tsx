@@ -12,3 +12,6 @@ export function ChainProvider({ slug, children }: { slug: ChainSlug; children: R
 
 /** The chain this page shows. Use it in render; code outside render can read CHAIN from lib/chain.ts. */
 export const useChain = () => useContext(Ctx);
+
+/** The page's native gas token symbol for trade amounts ('ETH', 'HYPE'). */
+export const useNativeSymbol = () => useContext(Ctx).nativeSymbol;

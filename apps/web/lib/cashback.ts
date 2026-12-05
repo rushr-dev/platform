@@ -5,6 +5,8 @@ import { authed } from './members';
 
 /** GET /v1/me/cashback: the signed-in member's cashback (30% of the fee they paid), per fee token, raw units. */
 export interface CashbackRow {
+  /** 4663 Robinhood Chain (ETH/USDG) or 99901 Elysium (HYPE/USDC). Absent from older API versions (= 4663). */
+  chain_id?: number;
   fee_token: string;
   trades: number;
   /** Everything earned: cashback + referral share. */
@@ -22,6 +24,7 @@ export interface CashbackRow {
 
 export interface CashbackPayout {
   batch: string;
+  chain_id?: number;
   fee_token: string;
   amount: string;
   status: 'pending' | 'paid';

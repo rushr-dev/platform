@@ -31,6 +31,8 @@ export interface AuthState {
 }
 
 export interface TxRequest {
+  /** Chain to send on (default: this page load's chain, lib/chain.ts). */
+  chainId?: number;
   to: `0x${string}`;
   data?: `0x${string}`;
   value?: bigint;
