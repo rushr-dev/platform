@@ -3,7 +3,9 @@
 import { useEffect, useRef } from 'react';
 import { PrivyProvider, useExportWallet, usePrivy, useSendTransaction, useSignTransaction, useWallets } from '@privy-io/react-auth';
 import { elysiumChain, robinhoodChain } from '@rushr/trade';
-import { CHAIN, type ChainSlug } from '@/lib/chain';
+import { mainnet } from 'viem/chains';
+import { CHAIN } from '@/lib/chain';
+import type { RpcChain } from '@/lib/rpc';
 import { privyAppId, setAuthActions, setAuthState, type AuthUser } from '@/lib/auth';
 import { rpcProxyUrl } from '@/lib/rpc';
 
@@ -35,7 +37,8 @@ export default function PrivyHost() {
         // Our Alchemy proxy instead of the chains' public RPCs, for anything Privy reads or sends. The page's chain
         // (lib/chain.ts) is the default; the embedded wallet has the same address on every chain.
         defaultChain: chainViaProxy(CHAIN.slug),
-        supportedChains: [chainViaProxy(CHAIN.slug), chainViaProxy(CHAIN.slug === 'robinhood' ? 'elysium' : 'robinhood')],
+        // Ethereum too, for the bridge (lib/bridge.ts): the wallet signs Relay deposits there.
+        supportedChains: [chainViaProxy(CHAIN.slug), chainViaProxy(CHAIN.slug === 'robinhood' ? 'elysium' : 'robinhood'), chainViaProxy('ethereum')],
       }}
     >
       <Bridge />
@@ -123,11 +126,11 @@ function Bridge() {
   return null;
 }
 
-const proxied = new Map<ChainSlug, typeof robinhoodChain>();
-function chainViaProxy(slug: ChainSlug): typeof robinhoodChain {
+const proxied = new Map<RpcChain, typeof robinhoodChain>();
+function chainViaProxy(slug: RpcChain): typeof robinhoodChain {
   let c = proxied.get(slug);
   if (!c) {
-    const base = slug === 'elysium' ? elysiumChain : robinhoodChain;
+    const base = slug === 'elysium' ? elysiumChain : slug === 'ethereum' ? (mainnet as unknown as typeof robinhoodChain) : robinhoodChain;
     proxied.set(slug, (c = { ...base, rpcUrls: { default: { http: [rpcProxyUrl(slug)] } } } as typeof robinhoodChain));
   }
   return c;

@@ -1,7 +1,8 @@
 import { getCloudflareContext } from '@opennextjs/cloudflare';
 
 /**
- * JSON-RPC proxy to our Alchemy endpoints for the browser (`?chain=elysium` for Elysium, else Robinhood Chain): wallet balances, quotes, simulations and sending signed
+ * JSON-RPC proxy to our Alchemy endpoints for the browser (`?chain=elysium`, `?chain=ethereum` for the bridge, else
+ * Robinhood Chain): wallet balances, quotes, simulations and sending signed
  * transactions. The Alchemy URL (with its key) stays a Worker secret, RPC_URL. It is the app's only RPC: there is no
  * fallback to Robinhood Chain's public RPC (lib/rpc.ts), and Privy's wallet uses it too (components/terminal/auth).
  *
@@ -40,7 +41,7 @@ const MAX_BATCH = 20;
 const MAX_BYTES = 64 * 1024;
 
 type RpcCall = { jsonrpc?: string; id?: unknown; method?: unknown; params?: unknown };
-type Env = { RPC_URL?: string; RPC_URL_ELYSIUM?: string; RPC_LIMIT?: { limit(o: { key: string }): Promise<{ success: boolean }> } };
+type Env = { RPC_URL?: string; RPC_URL_ELYSIUM?: string; RPC_URL_ETHEREUM?: string; RPC_LIMIT?: { limit(o: { key: string }): Promise<{ success: boolean }> } };
 
 const rpcError = (id: unknown, code: number, message: string) => ({ jsonrpc: '2.0', id: id ?? null, error: { code, message } });
 /** CORS for the allowed origins other than our own pages (Privy's frame). Same-origin calls don't need it. */
@@ -65,6 +66,18 @@ export function OPTIONS(req: Request) {
   return new Response(null, { status: origin && ORIGINS.has(origin) ? 204 : 403, headers: cors(origin) });
 }
 
+/**
+ * Ethereum mainnet (the bridge's third chain): RPC_URL_ETHEREUM when set, else the same Alchemy key on its Ethereum
+ * endpoint (Alchemy keys work on every network the app enables).
+ */
+function ethereumFromAlchemy(rpcUrl: string | undefined): string | undefined {
+  if (!rpcUrl) return undefined;
+  const u = new URL(rpcUrl);
+  if (!u.hostname.endsWith('.g.alchemy.com')) return undefined;
+  u.hostname = 'eth-mainnet.g.alchemy.com';
+  return u.toString();
+}
+
 /** Local development: any localhost port, but only when this proxy is itself running on localhost. */
 const localDev = (req: Request, origin: string | null) => !!origin?.startsWith('http://localhost:') && new URL(req.url).hostname === 'localhost';
 
@@ -75,7 +88,11 @@ export async function POST(req: Request) {
   const { env } = getCloudflareContext() as unknown as { env: Env };
   // ?chain=elysium goes to Elysium's Alchemy endpoint (secret RPC_URL_ELYSIUM); anything else to Robinhood Chain's.
   const chain = new URL(req.url).searchParams.get('chain');
-  const rpcUrl = chain === 'elysium' ? env.RPC_URL_ELYSIUM : chain == null || chain === 'robinhood' ? env.RPC_URL : undefined;
+  const rpcUrl =
+    chain === 'elysium' ? env.RPC_URL_ELYSIUM
+    : chain === 'ethereum' ? (env.RPC_URL_ETHEREUM ?? ethereumFromAlchemy(env.RPC_URL))
+    : chain == null || chain === 'robinhood' ? env.RPC_URL
+    : undefined;
   if (!rpcUrl) return json(origin, rpcError(null, -32000, 'rpc not configured'), 503);
 
   if (env.RPC_LIMIT) {

@@ -10,6 +10,8 @@ import { TokenAvatar } from './bits';
 import { DepositPanel } from './profile/funding';
 import { Modal } from './profile/modal';
 import { WithdrawPanel } from './profile/withdraw';
+import { BridgePanel } from './profile/bridge';
+import { useChain } from '@/lib/chain-context';
 
 const DUST_USD = 1;
 
@@ -35,7 +37,8 @@ export function WalletOverview({
   /** Drawer layout: no card chrome. */
   dense?: boolean;
 }) {
-  const [modal, setModal] = useState<'deposit' | 'withdraw' | null>(null);
+  const [modal, setModal] = useState<'deposit' | 'bridge' | 'withdraw' | null>(null);
+  const chain = useChain();
   const [showDust, setShowDust] = useState(false);
   const dust = h.items.filter((x) => !x.cash && (x.valueUsd ?? 0) < DUST_USD);
   const rows = showDust ? h.items : h.items.filter((x) => x.cash || (x.valueUsd ?? 0) >= DUST_USD);
@@ -70,9 +73,17 @@ export function WalletOverview({
         </div>
       </div>
 
-      <div className="mt-3 grid grid-cols-2 gap-2">
+      <div className="mt-3 grid grid-cols-3 gap-2">
         <button type="button" onClick={() => setModal('deposit')} disabled={!wallet} className="rounded-xl bg-brand py-2.5 text-sm font-semibold text-bg hover:brightness-110 disabled:opacity-40">
           Deposit
+        </button>
+        <button
+          type="button"
+          onClick={() => setModal('bridge')}
+          disabled={!wallet}
+          className="rounded-xl border border-white/[0.1] py-2.5 text-sm font-semibold hover:border-white/25 disabled:opacity-40"
+        >
+          Bridge
         </button>
         <button
           type="button"
@@ -110,6 +121,11 @@ export function WalletOverview({
       {modal === 'deposit' && (
         <Modal title="Deposit" onClose={() => setModal(null)} wide>
           <DepositPanel address={wallet} />
+        </Modal>
+      )}
+      {modal === 'bridge' && wallet && (
+        <Modal title="Bridge" onClose={() => setModal(null)}>
+          <BridgePanel wallet={wallet} defaultTo={chain.slug} onDone={h.refresh} />
         </Modal>
       )}
       {modal === 'withdraw' && wallet && (

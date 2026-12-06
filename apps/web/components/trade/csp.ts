@@ -34,6 +34,8 @@ export function buildCsp(opts: { nonce: string; dev?: boolean; apiUrls?: string[
       "'self'",
       ...apiSources,
       'https://api.dexscreener.com',
+      // Bridge quotes and status (lib/bridge.ts).
+      'https://api.relay.link',
       'https://auth.privy.io',
       'https://*.rpc.privy.systems',
       'wss://relay.walletconnect.com',

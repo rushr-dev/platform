@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { ArrowSquareOut, Bank, Check, Copy, CreditCard, Shuffle, Warning } from '@phosphor-icons/react';
 import { USDG } from '@/lib/balances';
 import { useChain } from '@/lib/chain-context';
+import { BridgePanel } from './bridge';
 
 /**
  * Own-profile funding (the Deposit modal). Only options verified to reach Robinhood Chain (4663) are shown
@@ -54,7 +55,30 @@ export function DepositPanel({ address }: { address: `0x${string}` | null }) {
           ? 'Only send HYPE or USDC on Elysium (chain ID 99901). Funds sent on another network won\u2019t arrive.'
           : 'Only send ETH or USDG on Robinhood Chain (chain ID 4663). Funds sent on another network won\u2019t arrive.'}
       </p>
+      {address && <InlineBridge address={address} to={elysium ? 'elysium' : 'robinhood'} />}
       {elysium ? <ElysiumFunding /> : <RobinhoodFunding address={address} />}
+    </div>
+  );
+}
+
+/**
+ * Already holding funds on another chain (Ethereum, Robinhood Chain or Elysium) in this same wallet: bridge them in
+ * without leaving Rushr (Relay, no Rushr fee).
+ */
+function InlineBridge({ address, to }: { address: `0x${string}`; to: 'elysium' | 'robinhood' }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="mt-4 rounded-xl border border-brand/25 bg-brand/[0.05] p-3">
+      <button type="button" onClick={() => setOpen((v) => !v)} className="flex w-full items-center gap-2 text-left text-sm font-medium">
+        <Shuffle size={16} className="text-brand" />
+        <span className="flex-1">Bridge in from {to === 'elysium' ? 'Robinhood Chain or Ethereum' : 'Ethereum or Elysium'}</span>
+        <span className="text-xs text-muted">{open ? 'Hide' : 'Free, ~5s'}</span>
+      </button>
+      {open && (
+        <div className="mt-3">
+          <BridgePanel wallet={address} defaultTo={to} />
+        </div>
+      )}
     </div>
   );
 }
