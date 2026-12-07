@@ -1,11 +1,11 @@
 import { createPublicClient, createWalletClient, decodeFunctionData, encodeFunctionData, erc20Abi, formatEther, formatUnits, http, parseEther, zeroAddress, type Address, type Hex } from 'viem';
 import { ponsCurveAbi, ponsFactoryAbi } from '@rushr/trade/abis';
-import { TRADE_ADDRESSES } from '@rushr/trade/addresses';
-import { robinhoodChain } from '@rushr/trade/chain';
+import { ROBINHOOD_TRADE } from '@rushr/trade/addresses';
+import { viemChainOf } from '@rushr/trade/chain';
 import { ApiError, type Api } from './api.ts';
-import type { Config } from './config.ts';
+import type { ChainConfig, ChainName, Config } from './config.ts';
 import { checkBuyCaps, checkFeeUnpaid, checkImpact, checkSafety, GuardError, isCurve, isPairCurve, probeAmount, splitImpact, vetBuild, type Built, type FeeUnpaid, type ImpactSplit, type PairRoute, type Quote, type Safety, type SpendLedger, type UnsignedTx } from './guards.ts';
-import { usdToWei, weiToUsd } from './price.ts';
+import { usdToWei, weiToUsd, type NativeUsd } from './price.ts';
 import { createWalletFile, type AgentWallet } from './wallet.ts';
 import { callEntry, callResultEntry, closedEntry, tradeEntry, type CalloutRow, type JournalEntry, type PnlPosition, type TokenContext } from './journal.ts';
 
@@ -32,15 +32,22 @@ export interface ChainIO {
   confirm(hash: Hex): Promise<void>;
 }
 
-export function viemChain(cfg: Config, wallet: AgentWallet | null): ChainIO {
-  const transport = http(cfg.rpcUrl);
-  const pub = createPublicClient({ chain: robinhoodChain, transport });
-  const signer = wallet ? createWalletClient({ chain: robinhoodChain, transport, account: wallet.account }) : null;
+/**
+ * Real chain access for one chain: viem clients on that chain's definition (@rushr/trade `viemChainOf`) and its RPC
+ * (RUSHR_RPC_URL or RUSHR_ELYSIUM_RPC_URL). viem signs with the chain's id, so a transaction can't land on the other chain.
+ */
+export function viemChain(cc: ChainConfig, wallet: AgentWallet | null): ChainIO {
+  const chain = viemChainOf(cc.chainId);
+  const transport = http(cc.rpcUrl);
+  const pub = createPublicClient({ chain, transport });
+  const signer = wallet ? createWalletClient({ chain, transport, account: wallet.account }) : null;
   return {
     balance: (address) => pub.getBalance({ address }),
     tokenBalance: (token, owner) => pub.readContract({ address: token, abi: erc20Abi, functionName: 'balanceOf', args: [owner] }),
     async ponsCurve(token) {
-      const [, curve] = await pub.readContract({ address: TRADE_ADDRESSES.pons.factory, abi: ponsFactoryAbi, functionName: 'getLaunchedToken', args: [token] });
+      // PONS launches tokens on Robinhood Chain only: there is no PONS factory to ask anywhere else.
+      if (cc.chainId !== ROBINHOOD_TRADE.chainId) return null;
+      const [, curve] = await pub.readContract({ address: ROBINHOOD_TRADE.pons.factory, abi: ponsFactoryAbi, functionName: 'getLaunchedToken', args: [token] });
       return curve && curve !== zeroAddress ? curve : null;
     },
     nonce: (address) => pub.getTransactionCount({ address, blockTag: 'pending' }),
@@ -57,10 +64,15 @@ export function viemChain(cfg: Config, wallet: AgentWallet | null): ChainIO {
 
 export interface Deps {
   cfg: Config;
+  /** The home API: accounts, the trade ledger, callouts, feeds, leaderboard, cashback. */
   api: Api;
+  /** Each chain's own API (market data and trade builds). Defaults to the home API. */
+  chainApi?: (chain: ChainName) => Api;
   wallet: AgentWallet | null;
-  chain: ChainIO;
-  ethUsd: () => Promise<number>;
+  /** One ChainIO per chain, or a single one for every chain (tests). */
+  chain: ChainIO | ((chain: ChainName) => ChainIO);
+  /** USD per native token: ETH on Robinhood Chain, HYPE on Elysium. */
+  nativeUsd: NativeUsd;
   ledger: SpendLedger;
   now?: () => number;
   /** Waits between retries (tests pass a no-op). */
@@ -104,6 +116,20 @@ export interface FeeOutcome {
 
 type BuyAmount = { usd?: number; amountEth?: string };
 type SellAmount = { percent?: number; amount?: string };
+/** Every chain-aware tool takes an optional chain; without one it uses RUSHR_CHAIN. */
+type OnChain = { chain?: ChainName };
+
+/** Everything a tool call needs for its chain, resolved once per call. */
+interface On {
+  name: ChainName;
+  cc: ChainConfig;
+  /** The chain's own API. */
+  api: Api;
+  io: ChainIO;
+  usd: () => Promise<number>;
+  /** 'ETH' or 'HYPE'. */
+  sym: string;
+}
 
 /** Everything the tools do, behind the guards. Each method returns a compact, JSON-serialisable object. */
 export class Rushr {
@@ -127,7 +153,17 @@ export class Rushr {
     return k;
   }
 
-  private explorerTx = (hash: string) => `${this.d.cfg.explorerUrl}/tx/${hash}`;
+  /** Resolves a tool call's chain (default RUSHR_CHAIN) to its config, API, RPC and price. */
+  private on(chain?: ChainName): On {
+    const name = chain ?? this.d.cfg.chain;
+    const cc = this.d.cfg.chains[name];
+    if (!cc) throw new GuardError('invalid_chain', `unknown chain "${chain}"; use robinhood or elysium`);
+    const io = typeof this.d.chain === 'function' ? this.d.chain(name) : this.d.chain;
+    return { name, cc, api: this.d.chainApi?.(name) ?? this.d.api, io, usd: () => this.d.nativeUsd(name), sym: cc.nativeSymbol };
+  }
+
+  private explorerTx = (c: On, hash: string) => `${c.cc.explorerUrl}/tx/${hash}`;
+  private free = (c: On, bal: bigint) => (bal > c.cc.gasReserveWei ? bal - c.cc.gasReserveWei : 0n);
 
   // ------------------------------------------------------------------ account
 
@@ -146,7 +182,7 @@ export class Rushr {
       keyfile: path,
       next: [
         'Restart the Rushr MCP server (or your client) so it loads this wallet.',
-        `Fund ${address} with a little ETH on Robinhood Chain (chain 4663). Small amounts only: this is a hot wallet for the agent.`,
+        `Fund ${address} with a little ETH on Robinhood Chain (chain 4663) and/or HYPE on Elysium (chain 99901): the same address works on both. Small amounts only: this is a hot wallet for the agent.`,
         'Then call register to join Rushr.',
       ],
       backup: 'The private key is only in this file (mode 600). Back it up; if it is lost, so is the wallet.',
@@ -183,48 +219,53 @@ export class Rushr {
     }
   }
 
-  async myStatus() {
+  async myStatus(i: OnChain = {}) {
     const w = this.wallet();
-    const [bal, ethUsd] = await Promise.all([this.d.chain.balance(w.address), this.d.ethUsd().catch(() => null)]);
+    const c = this.on(i.chain);
+    const [bal, nativeUsd] = await Promise.all([c.io.balance(w.address), c.usd().catch(() => null)]);
     const handle = w.handle();
     const key = w.apiKey();
     const me = key ? await this.d.api<{ member?: { handle: string; id: string; kind: string; displayName?: string } }>('GET', '/v1/agents/me').catch(() => null) : null;
     const h = me?.member?.handle ?? handle;
     const [holdings, pnl, rank, callouts, fees, cashback] = await Promise.all([
-      this.d.api<{ holdings?: Holding[] }>('GET', `/wallets/${w.address.toLowerCase()}/holdings`, { auth: false })
+      // Holdings and PnL are indexed per chain, so they come from the chain's own API.
+      c.api<{ holdings?: Holding[] }>('GET', `/wallets/${w.address.toLowerCase()}/holdings`, { auth: false })
         .then((r) => (r.holdings ?? []).map((x) => ({ token: x.token, symbol: x.symbol, amount: x.amount_ui, valueUsd: num2(x.value_usd), costUsd: num2(x.cost_basis_usd), unrealizedUsd: num2(x.unrealized_usd), realizedUsd: num2(x.realized_usd) })))
         .catch((e) => ({ error: errText(e) })),
-      this.d.api<{ summary?: Record<string, number | string | null> | null }>('GET', `/wallets/${w.address.toLowerCase()}/pnl`, { auth: false })
+      c.api<{ summary?: Record<string, number | string | null> | null }>('GET', `/wallets/${w.address.toLowerCase()}/pnl`, { auth: false })
         .then((r) => (r.summary ? { realizedUsd: num2(r.summary.realized_usd), unrealizedUsd: num2(r.summary.unrealized_usd), volumeUsd: num2(r.summary.volume_usd), trades: r.summary.trades ?? null, tokens: r.summary.tokens_traded ?? null, lastTradeAt: r.summary.last_trade_at ?? null } : null))
         .catch((e) => ({ error: errText(e) })),
       h ? this.d.api<unknown>('GET', `/v1/members/${h}/rank`).catch((e) => ({ error: errText(e) })) : null,
-      h ? this.d.api<{ items?: { id: string; createdAt: string; token?: { symbol?: string; address?: string }; stance: string; body: string }[] }>('GET', `/v1/members/${h}/callouts`, { query: { limit: 10 } }).then((r) => (r.items ?? []).map((c) => ({ id: c.id, at: c.createdAt, token: c.token?.symbol ?? c.token?.address, stance: c.stance, body: c.body.slice(0, 140) }))).catch((e) => ({ error: errText(e) })) : null,
-      // Rushr fees owed on PONS curve trades (paid as separate transfers).
-      key
+      h ? this.d.api<{ items?: { id: string; createdAt: string; token?: { symbol?: string; address?: string }; stance: string; body: string }[] }>('GET', `/v1/members/${h}/callouts`, { query: { limit: 10 } }).then((r) => (r.items ?? []).map((x) => ({ id: x.id, at: x.createdAt, token: x.token?.symbol ?? x.token?.address, stance: x.stance, body: x.body.slice(0, 140) }))).catch((e) => ({ error: errText(e) })) : null,
+      // Rushr fees owed on PONS curve trades (paid as separate transfers). Curves are Robinhood Chain only.
+      key && c.name === 'robinhood'
         ? this.d.api<{ fees: { owed: string; paid: string; overdue: string; outstanding: string; graceMinutes: number; trades?: unknown[] } }>('GET', '/v1/agents/me/fees')
             .then(({ fees: f }) => ({ owedEth: formatEther(BigInt(f.owed)), paidEth: formatEther(BigInt(f.paid)), outstandingEth: formatEther(BigInt(f.outstanding)), overdueEth: formatEther(BigInt(f.overdue)), graceMinutes: f.graceMinutes, buildsBlocked: BigInt(f.overdue) > 0n, trades: f.trades?.length ?? 0 }))
             .catch((e) => (e instanceof ApiError && e.status === 404 ? null : { error: errText(e) }))
         : null,
-      // Cashback: 30% of the Rushr fee this wallet paid, sent to it every Sunday from the treasury Safe. ETH only here
-      // (agents trade with ETH); amounts in ETH.
+      // Cashback: 30% of the Rushr fee this wallet paid, sent to it every Sunday from that chain's treasury, in the
+      // chain's native token (ETH on Robinhood Chain, HYPE on Elysium). Rows carry chain_id; older ones are 4663.
       key
-        ? this.d.api<{ shareBps: number; cashback: { fee_token: string; accrued: string; paid: string; pending: string; owed: string }[]; usd?: { earned: number | null; nextPayout: number | null }; payout?: { next: string } }>('GET', '/v1/me/cashback')
+        ? this.d.api<{ shareBps: number; cashback: { chain_id?: number; fee_token: string; accrued: string; paid: string; pending: string; owed: string }[]; usd?: { earned: number | null; nextPayout: number | null }; payout?: { next: string } }>('GET', '/v1/me/cashback')
             .then((r) => {
-              const eth = r.cashback.find((c) => c.fee_token === '0x0000000000000000000000000000000000000000');
+              const row = r.cashback.find((x) => x.fee_token === '0x0000000000000000000000000000000000000000' && (x.chain_id ?? 4663) === c.cc.chainId);
               const f = (v?: string) => formatEther(BigInt(v ?? '0'));
-              return { sharePct: r.shareBps / 100, earnedEth: f(eth?.accrued), paidEth: f(eth?.paid), nextPayoutEth: formatEther(BigInt(eth?.owed ?? '0') + BigInt(eth?.pending ?? '0')), earnedUsd: r.usd?.earned ?? null, nextPayoutUsd: r.usd?.nextPayout ?? null, nextPayoutDate: r.payout?.next ?? null, paidTo: w.address, schedule: 'Every Sunday (UTC), from the Rushr treasury Safe; nothing to claim.' };
+              return { chain: c.name, symbol: c.sym, sharePct: r.shareBps / 100, earned: f(row?.accrued), paid: f(row?.paid), nextPayout: formatEther(BigInt(row?.owed ?? '0') + BigInt(row?.pending ?? '0')), earnedUsdAllChains: r.usd?.earned ?? null, nextPayoutUsdAllChains: r.usd?.nextPayout ?? null, nextPayoutDate: r.payout?.next ?? null, paidTo: w.address, schedule: 'Every Sunday (UTC), from the Rushr treasury on each chain; nothing to claim.' };
             })
             .catch((e) => (e instanceof ApiError && e.status === 404 ? null : { error: errText(e) }))
         : null,
     ]);
-    const free = bal > this.d.cfg.gasReserveWei ? bal - this.d.cfg.gasReserveWei : 0n;
+    const free = this.free(c, bal);
     const spent = this.d.ledger.spent24h(this.now());
     return {
+      chain: c.name,
+      chainId: c.cc.chainId,
       address: w.address,
       handle: h ?? null,
       registered: Boolean(key),
       dryRun: this.d.cfg.dryRun,
-      balance: { eth: formatEther(bal), usd: ethUsd ? round2(weiToUsd(bal, ethUsd)) : null, spendableEth: formatEther(free) },
+      balance: { symbol: c.sym, amount: formatEther(bal), usd: nativeUsd ? round2(weiToUsd(bal, nativeUsd)) : null, spendable: formatEther(free), gasReserve: formatEther(c.cc.gasReserveWei) },
+      // Caps are in USD and shared by both chains.
       caps: { maxTradeUsd: this.d.cfg.maxTradeUsd, dailyUsd: this.d.cfg.dailyUsd, spent24hUsd: round2(spent), left24hUsd: round2(Math.max(0, this.d.cfg.dailyUsd - spent)) },
       holdings,
       pnl,
@@ -241,8 +282,8 @@ export class Rushr {
   private now = () => (this.d.now ? this.d.now() : Date.now());
 
   /** Market context for a journal entry, best effort: a failed token read leaves nulls, never fails the trade. */
-  private async journalContext(token: Address, venue: string | null, safety: Safety | null): Promise<TokenContext> {
-    const t = await this.d
+  private async journalContext(c: On, token: Address, venue: string | null, safety: Safety | null): Promise<TokenContext> {
+    const t = await c
       .api<{ symbol?: string; market_cap_usd?: number | null; price_usd?: number | null; risk?: string | null }>('GET', `/tokens/${token}`, { auth: false })
       .catch(() => null);
     return { symbol: t?.symbol ?? null, marketCapUsd: t?.market_cap_usd ?? null, priceUsd: t?.price_usd ?? null, riskLevel: safety?.riskLevel ?? t?.risk ?? null, flags: safety?.flags ?? [], venue };
@@ -253,22 +294,23 @@ export class Rushr {
     return { handle: w.handle() ?? null, wallet: w.address.toLowerCase() };
   }
 
-  private async buyAmount(a: BuyAmount): Promise<{ wei: bigint; usd: number; ethUsd: number }> {
+  /** A buy's size in the chain's native token, and in USD at that token's price (ETH or HYPE). */
+  private async buyAmount(c: On, a: BuyAmount): Promise<{ wei: bigint; usd: number; nativeUsd: number }> {
     if ((a.usd === undefined) === (a.amountEth === undefined)) throw new GuardError('invalid_amount', 'give exactly one of usd or amountEth');
-    const ethUsd = await this.d.ethUsd();
-    if (a.usd !== undefined) return { wei: usdToWei(a.usd, ethUsd), usd: a.usd, ethUsd };
+    const nativeUsd = await c.usd();
+    if (a.usd !== undefined) return { wei: usdToWei(a.usd, nativeUsd), usd: a.usd, nativeUsd };
     let wei: bigint;
     try {
       wei = parseEther(a.amountEth!);
     } catch {
-      throw new GuardError('invalid_amount', `amountEth "${a.amountEth}" is not an ETH amount`);
+      throw new GuardError('invalid_amount', `amountEth "${a.amountEth}" is not a ${c.sym} amount`);
     }
-    return { wei, usd: weiToUsd(wei, ethUsd), ethUsd };
+    return { wei, usd: weiToUsd(wei, nativeUsd), nativeUsd };
   }
 
-  private async sellAmount(token: Address, a: SellAmount): Promise<{ amount: bigint; held: bigint }> {
+  private async sellAmount(c: On, token: Address, a: SellAmount): Promise<{ amount: bigint; held: bigint }> {
     if (a.percent !== undefined && a.amount !== undefined) throw new GuardError('invalid_amount', 'give percent or amount, not both');
-    const held = await this.d.chain.tokenBalance(token, this.wallet().address);
+    const held = await c.io.tokenBalance(token, this.wallet().address);
     if (a.amount !== undefined) {
       const amount = BigInt(a.amount);
       if (amount <= 0n) throw new GuardError('invalid_amount', 'amount must be positive');
@@ -281,32 +323,34 @@ export class Rushr {
     return { amount, held };
   }
 
+  /** A quote/build request. `quoteAsset: 'ETH'` means the chain's native token (HYPE on Elysium), as in @rushr/trade. */
   private body(token: Address, side: 'buy' | 'sell', amountIn: bigint) {
     return { token, side, amountIn: amountIn.toString(), quoteAsset: 'ETH', slippageBps: this.d.cfg.slippageBps, from: this.wallet().address };
   }
 
   /** Quote plus, for buys, a probe quote at 1/20 of the size to separate the pool's fixed tax from size impact. */
-  private async quoteWithImpact(token: Address, side: 'buy' | 'sell', amountIn: bigint): Promise<{ q: QuoteResponse; impact: ImpactSplit | null }> {
+  private async quoteWithImpact(c: On, token: Address, side: 'buy' | 'sell', amountIn: bigint): Promise<{ q: QuoteResponse; impact: ImpactSplit | null }> {
     this.key();
     const body = this.body(token, side, amountIn);
-    const q = await this.d.api<QuoteResponse>('POST', '/v1/trade/quote', { body });
+    const q = await c.api<QuoteResponse>('POST', '/v1/trade/quote', { body });
     if (side === 'sell') return { q, impact: null };
-    const probe = await this.d.api<QuoteResponse>('POST', '/v1/trade/quote', { body: { ...body, amountIn: probeAmount(amountIn).toString() } });
+    const probe = await c.api<QuoteResponse>('POST', '/v1/trade/quote', { body: { ...body, amountIn: probeAmount(amountIn).toString() } });
     return { q, impact: splitImpact(q.quote.priceImpactBps, probe.quote.priceImpactBps) };
   }
 
-  async quote(i: { token: Address; side: 'buy' | 'sell' } & BuyAmount & SellAmount) {
+  async quote(i: { token: Address; side: 'buy' | 'sell' } & BuyAmount & SellAmount & OnChain) {
+    const c = this.on(i.chain);
     const token = i.token.toLowerCase() as Address;
     let amountIn: bigint;
     let usd: number | null = null;
-    let ethUsd: number | null = null;
+    let nativeUsd: number | null = null;
     if (i.side === 'buy') {
-      const a = await this.buyAmount(i);
+      const a = await this.buyAmount(c, i);
       amountIn = a.wei;
       usd = a.usd;
-      ethUsd = a.ethUsd;
-    } else amountIn = (await this.sellAmount(token, i)).amount;
-    const { q, impact } = await this.quoteWithImpact(token, i.side, amountIn);
+      nativeUsd = a.nativeUsd;
+    } else amountIn = (await this.sellAmount(c, token, i)).amount;
+    const { q, impact } = await this.quoteWithImpact(c, token, i.side, amountIn);
     // Curve trades pay Rushr's fee as a separate transfer after the trade (on top of a buy).
     const curveFee = q.followUpFee ? BigInt(q.followUpFee) : 0n;
     // Would buy() accept it? Report every guard instead of throwing, so the model can adjust.
@@ -319,18 +363,18 @@ export class Rushr {
         refusals.push(errText(e));
       }
       try {
-        const bal = await this.d.chain.balance(this.wallet().address);
-        const free = bal > this.d.cfg.gasReserveWei ? bal - this.d.cfg.gasReserveWei : 0n;
-        refusals.push(...checkBuyCaps({ usd: usd! + weiToUsd(curveFee, ethUsd!), amountWei: amountIn + curveFee, maxTradeUsd: this.d.cfg.maxTradeUsd, dailyUsd: this.d.cfg.dailyUsd, spent24hUsd: this.d.ledger.spent24h(this.now()), freeWei: free, dryRun: true }));
+        const free = this.free(c, await c.io.balance(this.wallet().address));
+        refusals.push(...checkBuyCaps({ usd: usd! + weiToUsd(curveFee, nativeUsd!), amountWei: amountIn + curveFee, maxTradeUsd: this.d.cfg.maxTradeUsd, dailyUsd: this.d.cfg.dailyUsd, spent24hUsd: this.d.ledger.spent24h(this.now()), freeWei: free, dryRun: true }));
       } catch (e) {
         refusals.push(errText(e));
       }
     }
     return {
+      chain: c.name,
       token,
       side: i.side,
       amountIn: amountIn.toString(),
-      ...(i.side === 'buy' ? { amountInEth: formatEther(amountIn), usd: round2(usd!), ethUsd: round2(ethUsd!) } : {}),
+      ...(i.side === 'buy' ? { nativeSymbol: c.sym, amountInNative: formatEther(amountIn), usd: round2(usd!), nativeUsd: round2(nativeUsd!), ...ethAliases(c, { amountInEth: formatEther(amountIn), ethUsd: round2(nativeUsd!) }) } : {}),
       amountOut: q.quote.amountOut,
       minAmountOut: q.quote.minAmountOut,
       fee: { bps: q.quote.fee.feeBps, amount: q.quote.fee.feeAmount },
@@ -347,29 +391,28 @@ export class Rushr {
     };
   }
 
-  async buy(i: { token: Address } & BuyAmount) {
+  async buy(i: { token: Address } & BuyAmount & OnChain) {
+    const c = this.on(i.chain);
     const token = i.token.toLowerCase() as Address;
     const w = this.wallet();
     this.key();
-    const { wei, usd } = await this.buyAmount(i);
-    const bal = await this.d.chain.balance(w.address);
-    const free = bal > this.d.cfg.gasReserveWei ? bal - this.d.cfg.gasReserveWei : 0n;
+    const { wei, usd, nativeUsd } = await this.buyAmount(c, i);
+    const free = this.free(c, await c.io.balance(w.address));
     const warnings = checkBuyCaps({ usd, amountWei: wei, maxTradeUsd: this.d.cfg.maxTradeUsd, dailyUsd: this.d.cfg.dailyUsd, spent24hUsd: this.d.ledger.spent24h(this.now()), freeWei: free, dryRun: this.d.cfg.dryRun });
-    const { safety } = await this.d.api<{ safety: Safety }>('GET', `/v1/tokens/${token}/safety`);
+    const { safety } = await c.api<{ safety: Safety }>('GET', `/v1/tokens/${token}/safety`);
     checkSafety(safety);
-    const ethUsd = await this.d.ethUsd();
     // A token that graduates between the quote and the build answers curve_graduated: quote it again
     // (now on Uniswap, with its own impact) and build once more.
     let feePaidFirst: FeeOutcome | null = null;
     let attempt = 0;
     let q: QuoteResponse, impact: ImpactSplit | null, b: Built;
     for (;;) {
-      ({ q, impact } = await this.quoteWithImpact(token, 'buy', wei));
+      ({ q, impact } = await this.quoteWithImpact(c, token, 'buy', wei));
       if (!q.wouldBuild) throw new GuardError('refused_would_not_build', `the API would refuse this build: ${q.warnings.join('; ') || 'risk or price impact'}`);
       checkImpact(impact!, this.d.cfg);
       try {
         // Never passes acceptRisk or acceptImpact: the API's own refusals (unsafe_token, honeypot, ...) pass straight through.
-        const r = await this.build(token, 'buy', wei);
+        const r = await this.build(c, token, 'buy', wei);
         b = r.b;
         feePaidFirst ??= r.feePaidFirst;
         break;
@@ -378,53 +421,58 @@ export class Rushr {
         throw e;
       }
     }
-    const curveOnChain = isCurve(b.quote) ? await this.d.chain.ponsCurve(token).catch(() => null) : undefined;
-    vetBuild(b, 'buy', token, wei, { trader: w.address, curveOnChain });
+    const curveOnChain = isCurve(b.quote) ? await c.io.ponsCurve(token).catch(() => null) : undefined;
+    vetBuild(b, 'buy', token, wei, { trader: w.address, curveOnChain, chainId: c.cc.chainId });
     // A curve buy pays Rushr's fee on top of the buy: check the caps and balance on the total.
     const fee = b.followUp ? BigInt(b.followUp.amount) : 0n;
-    if (fee > 0n) warnings.push(...checkBuyCaps({ usd: usd + weiToUsd(fee, ethUsd), amountWei: wei + fee, maxTradeUsd: this.d.cfg.maxTradeUsd, dailyUsd: this.d.cfg.dailyUsd, spent24hUsd: this.d.ledger.spent24h(this.now()), freeWei: free, dryRun: this.d.cfg.dryRun }));
-    const summary = { token, side: 'buy' as const, amountInEth: formatEther(wei), usd: round2(usd), expectedOut: b.quote.amountOut, minOut: b.quote.minAmountOut, feeBps: b.quote.fee.feeBps, impact, venue: b.quote.pool.venue, riskLevel: safety.riskLevel, ...this.curveFeeView(b), ...pairView(b) };
-    const ctx = await this.journalContext(token, b.quote.pool.venue, safety);
-    const journal = (hash: string | null, dryRun = false): JournalEntry => tradeEntry({ agent: this.journalAgent(), token, side: 'buy', usd, hash, context: ctx, dryRun, at: new Date(this.now()) });
+    if (fee > 0n) warnings.push(...checkBuyCaps({ usd: usd + weiToUsd(fee, nativeUsd), amountWei: wei + fee, maxTradeUsd: this.d.cfg.maxTradeUsd, dailyUsd: this.d.cfg.dailyUsd, spent24hUsd: this.d.ledger.spent24h(this.now()), freeWei: free, dryRun: this.d.cfg.dryRun }));
+    const summary = { chain: c.name, token, side: 'buy' as const, nativeSymbol: c.sym, amountInNative: formatEther(wei), ...ethAliases(c, { amountInEth: formatEther(wei) }), usd: round2(usd), expectedOut: b.quote.amountOut, minOut: b.quote.minAmountOut, feeBps: b.quote.fee.feeBps, impact, venue: b.quote.pool.venue, riskLevel: safety.riskLevel, ...this.curveFeeView(b), ...pairView(b) };
+    const ctx = await this.journalContext(c, token, b.quote.pool.venue, safety);
+    const journal = (hash: string | null, dryRun = false): JournalEntry => tradeEntry({ agent: this.journalAgent(), chainId: c.cc.chainId, token, side: 'buy', usd, hash, context: ctx, dryRun, at: new Date(this.now()) });
     if (this.d.cfg.dryRun) return { status: 'dry_run', ...summary, simulation: compactSim(b.simulation), warnings: [...warnings, ...b.warnings], note: `RUSHR_DRY_RUN=1: built and simulated, nothing signed or sent.${dryRunTail(b)}`, journal: journal(null, true) };
     if (isPairCurve(b)) {
-      const p = await this.sendPairSteps(b, 'buy');
+      const p = await this.sendPairSteps(c, b, 'buy');
       // The ETH went out with the swap step: it counts toward the cap even if the curve step failed.
       if (p.swapHash) this.d.ledger.record(usd, p.swapHash, this.now());
       return { ...summary, ...p, ...(feePaidFirst ? { overdueFeePaid: feePaidFirst } : {}), warnings: b.warnings, journal: journal(p.curveHash ?? p.swapHash) };
     }
-    const sent = await this.sendBuilt(b);
+    const sent = await this.sendBuilt(c, b);
     this.d.ledger.record(usd, sent.hash, this.now());
-    return { ...this.result(summary, sent, b, feePaidFirst, ethUsd), journal: journal(sent.hash) };
+    const recorded = await this.recordTrade(c, { txHash: sent.hash, ...(sent.fee?.hash ? { feeTxHash: sent.fee.hash as Hex } : {}) });
+    return { ...this.result(summary, sent, b, feePaidFirst, nativeUsd), recorded, journal: journal(sent.hash) };
   }
 
-  async sell(i: { token: Address } & SellAmount) {
+  async sell(i: { token: Address } & SellAmount & OnChain) {
+    const c = this.on(i.chain);
     const token = i.token.toLowerCase() as Address;
     const w = this.wallet();
     this.key();
-    const { amount, held } = await this.sellAmount(token, i);
+    const { amount, held } = await this.sellAmount(c, token, i);
     // Sells are never blocked on impact or risk (llms.txt): getting out must always be possible.
     let r: { b: Built; feePaidFirst: FeeOutcome | null };
     try {
-      r = await this.build(token, 'sell', amount);
+      r = await this.build(c, token, 'sell', amount);
     } catch (e) {
       if (!(e instanceof ApiError && e.code === 'curve_graduated')) throw e;
-      r = await this.build(token, 'sell', amount);
+      r = await this.build(c, token, 'sell', amount);
     }
     const { b, feePaidFirst } = r;
-    const curveOnChain = isCurve(b.quote) ? await this.d.chain.ponsCurve(token).catch(() => null) : undefined;
-    vetBuild(b, 'sell', token, amount, { trader: w.address, curveOnChain });
-    const summary = { token, side: 'sell' as const, amount: amount.toString(), heldBefore: held.toString(), expectedEthOut: formatEther(BigInt(b.quote.amountOut)), minEthOut: formatEther(BigInt(b.quote.minAmountOut)), feeBps: b.quote.fee.feeBps, impactBps: b.quote.priceImpactBps, venue: b.quote.pool.venue, approvalsNeeded: isPairCurve(b) ? (b.steps ?? []).filter((s) => s.kind === 'approve').map((s) => s.label) : b.approvals.map((a) => a.kind), ...this.curveFeeView(b), ...pairView(b) };
-    const [ctx, ethUsd] = await Promise.all([this.journalContext(token, b.quote.pool.venue, null), this.d.ethUsd().catch(() => null)]);
-    const sellUsd = ethUsd ? weiToUsd(BigInt(b.quote.amountOut), ethUsd) : null;
-    const journal = (hash: string | null, dryRun = false): JournalEntry => tradeEntry({ agent: this.journalAgent(), token, side: 'sell', usd: sellUsd, hash, context: ctx, dryRun, at: new Date(this.now()) });
+    const curveOnChain = isCurve(b.quote) ? await c.io.ponsCurve(token).catch(() => null) : undefined;
+    vetBuild(b, 'sell', token, amount, { trader: w.address, curveOnChain, chainId: c.cc.chainId });
+    const out = formatEther(BigInt(b.quote.amountOut));
+    const minOut = formatEther(BigInt(b.quote.minAmountOut));
+    const summary = { chain: c.name, token, side: 'sell' as const, amount: amount.toString(), heldBefore: held.toString(), nativeSymbol: c.sym, expectedNativeOut: out, minNativeOut: minOut, ...ethAliases(c, { expectedEthOut: out, minEthOut: minOut }), feeBps: b.quote.fee.feeBps, impactBps: b.quote.priceImpactBps, venue: b.quote.pool.venue, approvalsNeeded: isPairCurve(b) ? (b.steps ?? []).filter((s) => s.kind === 'approve').map((s) => s.label) : b.approvals.map((a) => a.kind), ...this.curveFeeView(b), ...pairView(b) };
+    const [ctx, nativeUsd] = await Promise.all([this.journalContext(c, token, b.quote.pool.venue, null), c.usd().catch(() => null)]);
+    const sellUsd = nativeUsd ? weiToUsd(BigInt(b.quote.amountOut), nativeUsd) : null;
+    const journal = (hash: string | null, dryRun = false): JournalEntry => tradeEntry({ agent: this.journalAgent(), chainId: c.cc.chainId, token, side: 'sell', usd: sellUsd, hash, context: ctx, dryRun, at: new Date(this.now()) });
     if (this.d.cfg.dryRun) return { status: 'dry_run', ...summary, simulation: compactSim(b.simulation), warnings: b.warnings, note: `RUSHR_DRY_RUN=1: built and simulated, nothing signed or sent.${dryRunTail(b)}`, journal: journal(null, true) };
     if (isPairCurve(b)) {
-      const p = await this.sendPairSteps(b, 'sell');
+      const p = await this.sendPairSteps(c, b, 'sell');
       return { ...summary, ...p, ...(feePaidFirst ? { overdueFeePaid: feePaidFirst } : {}), warnings: b.warnings, journal: journal(p.swapHash ?? p.curveHash) };
     }
-    const sent = await this.sendBuilt(b);
-    return { ...this.result(summary, sent, b, feePaidFirst, ethUsd), journal: journal(sent.hash) };
+    const sent = await this.sendBuilt(c, b);
+    const recorded = await this.recordTrade(c, { txHash: sent.hash, ...(sent.fee?.hash ? { feeTxHash: sent.fee.hash as Hex } : {}) });
+    return { ...this.result(summary, sent, b, feePaidFirst, nativeUsd), recorded, journal: journal(sent.hash) };
   }
 
   /** The curve fee as the tools show it (nothing for Uniswap builds, whose fee is inside the swap). */
@@ -434,8 +482,8 @@ export class Rushr {
   }
 
   /** The tool result after sending: both hashes, and a status that never hides an unpaid fee. */
-  private result(summary: Record<string, unknown>, sent: Awaited<ReturnType<Rushr['sendBuilt']>>, b: Built, feePaidFirst: FeeOutcome | null, ethUsd: number | null) {
-    if (sent.fee && sent.fee.status !== 'unpaid' && ethUsd) this.d.ledger.record(weiToUsd(BigInt(sent.fee.amountWei), ethUsd), sent.fee.hash, this.now());
+  private result(summary: Record<string, unknown>, sent: Awaited<ReturnType<Rushr['sendBuilt']>>, b: Built, feePaidFirst: FeeOutcome | null, nativeUsd: number | null) {
+    if (sent.fee && sent.fee.status !== 'unpaid' && nativeUsd) this.d.ledger.record(weiToUsd(BigInt(sent.fee.amountWei), nativeUsd), sent.fee.hash, this.now());
     const status = !sent.fee || sent.fee.status === 'paid' ? 'confirmed' : sent.fee.status === 'paid_unreported' ? 'confirmed_fee_unreported' : 'confirmed_fee_unpaid';
     return { status, ...summary, hash: sent.hash, explorer: sent.explorer, approvals: sent.approvals, ...(sent.fee ? { fee: sent.fee } : {}), ...(feePaidFirst ? { overdueFeePaid: feePaidFirst } : {}), warnings: b.warnings };
   }
@@ -445,10 +493,10 @@ export class Rushr {
    * overdue transfer when checkFeeUnpaid allows it, reports it, and builds once more. In dry run it
    * refuses instead: paying is a real transaction.
    */
-  private async build(token: Address, side: 'buy' | 'sell', amountIn: bigint): Promise<{ b: Built; feePaidFirst: FeeOutcome | null }> {
+  private async build(c: On, token: Address, side: 'buy' | 'sell', amountIn: bigint): Promise<{ b: Built; feePaidFirst: FeeOutcome | null }> {
     const body = { ...this.body(token, side, amountIn), simulate: true };
     try {
-      return { b: await this.d.api<Built>('POST', '/v1/trade/build', { body }), feePaidFirst: null };
+      return { b: await c.api<Built>('POST', '/v1/trade/build', { body }), feePaidFirst: null };
     } catch (e) {
       if (!(e instanceof ApiError && e.code === 'fee_unpaid')) throw e;
       const info = ((e.body as { error?: FeeUnpaid } | null)?.error ?? {}) as FeeUnpaid;
@@ -464,17 +512,18 @@ export class Rushr {
           reported = true;
         }
       }
-      if (reported && !this.unreported.size) return { b: await this.d.api<Built>('POST', '/v1/trade/build', { body }), feePaidFirst: null };
+      if (reported && !this.unreported.size) return { b: await c.api<Built>('POST', '/v1/trade/build', { body }), feePaidFirst: null };
       if (this.unreported.size) throw new GuardError('fee_unpaid', `Builds are blocked by an overdue Rushr fee, and a fee this server already paid (${[...this.unreported].join(', ')}) isn't reported yet. Not paying again; report it with POST /v1/agents/me/fees and retry.`, { unreported: [...this.unreported] });
       if (this.d.cfg.dryRun) throw new GuardError('fee_unpaid', `This wallet owes ${info.owed ?? '?'} wei of overdue Rushr curve fees, so builds are blocked. RUSHR_DRY_RUN=1, so it isn't paid; live, the server pays it (up to 0.005 ETH) and retries.`, { owed: info.owed });
-      const ethUsd = await this.d.ethUsd();
-      const bal = await this.d.chain.balance(this.wallet().address);
-      const free = bal > this.d.cfg.gasReserveWei ? bal - this.d.cfg.gasReserveWei : 0n;
-      const owed = checkFeeUnpaid(info, { feeUsd: weiToUsd(BigInt(info.owed ?? '0'), ethUsd), dailyUsd: this.d.cfg.dailyUsd, spent24hUsd: this.d.ledger.spent24h(this.now()), freeWei: free });
-      const paid = await this.payFee(info.feeTx!, owed);
-      if (paid.status !== 'unpaid') this.d.ledger.record(weiToUsd(owed, ethUsd), paid.hash, this.now());
+      // Overdue fees come from PONS curve trades, which are Robinhood Chain only: never pay one from another chain.
+      if (c.name !== 'robinhood') throw new GuardError('fee_unpaid', `The ${c.name} API says this wallet owes an overdue Rushr curve fee (${info.owed ?? '?'} wei); curve fees are paid on Robinhood Chain. Make a Robinhood Chain trade (it pays the fee automatically) or check my_status.`, { owed: info.owed });
+      const nativeUsd = await c.usd();
+      const free = this.free(c, await c.io.balance(this.wallet().address));
+      const owed = checkFeeUnpaid(info, { feeUsd: weiToUsd(BigInt(info.owed ?? '0'), nativeUsd), dailyUsd: this.d.cfg.dailyUsd, spent24hUsd: this.d.ledger.spent24h(this.now()), freeWei: free });
+      const paid = await this.payFee(c, info.feeTx!, owed);
+      if (paid.status !== 'unpaid') this.d.ledger.record(weiToUsd(owed, nativeUsd), paid.hash, this.now());
       if (paid.status !== 'paid') throw new GuardError('fee_unpaid', `Tried to pay the overdue Rushr fee: ${paid.error ?? paid.status}. ${paid.action ?? ''}`.trim(), { fee: paid });
-      return { b: await this.d.api<Built>('POST', '/v1/trade/build', { body }), feePaidFirst: paid };
+      return { b: await c.api<Built>('POST', '/v1/trade/build', { body }), feePaidFirst: paid };
     }
   }
 
@@ -483,18 +532,18 @@ export class Rushr {
    * within 30 s of their deadline; curve builds have none. A curve build's fee transfer follows the
    * confirmed trade (payFee), and its outcome is always returned.
    */
-  private async sendBuilt(b: Built) {
+  private async sendBuilt(c: On, b: Built) {
     if (b.deadline !== null && this.now() / 1000 > Number(b.deadline) - 30) throw new GuardError('refused_deadline', 'build is too close to its deadline; quote again');
     const approvals: { kind: string; hash: string; explorer: string }[] = [];
     for (const a of b.approvals) {
-      const h = await this.d.chain.send(toSend(a.tx));
-      await this.d.chain.confirm(h);
-      approvals.push({ kind: a.kind, hash: h, explorer: this.explorerTx(h) });
+      const h = await c.io.send(toSend(a.tx));
+      await c.io.confirm(h);
+      approvals.push({ kind: a.kind, hash: h, explorer: this.explorerTx(c, h) });
     }
-    const hash = await this.d.chain.send(toSend(b.tx!));
-    await this.d.chain.confirm(hash);
-    const fee = b.followUp ? await this.payFee(b.followUp.tx, BigInt(b.followUp.amount)) : null;
-    return { hash, explorer: this.explorerTx(hash), approvals, fee };
+    const hash = await c.io.send(toSend(b.tx!));
+    await c.io.confirm(hash);
+    const fee = b.followUp ? await this.payFee(c, b.followUp.tx, BigInt(b.followUp.amount)) : null;
+    return { hash, explorer: this.explorerTx(c, hash), approvals, fee };
   }
 
   /**
@@ -509,7 +558,7 @@ export class Rushr {
    *   pair token the wallet now holds and what to do with it.
    * The trade is then recorded with POST /v1/trades (swap hash, curve hash, pairRoute: true).
    */
-  private async sendPairSteps(b: Built, side: 'buy' | 'sell') {
+  private async sendPairSteps(c: On, b: Built, side: 'buy' | 'sell') {
     const route = b.route!;
     const steps = b.steps!;
     const me = this.wallet().address;
@@ -517,7 +566,7 @@ export class Rushr {
     const tooLate = () => this.now() / 1000 > deadline - 30;
     if (tooLate()) throw new GuardError('refused_deadline', 'build is too close to its deadline; quote again');
     const minPair = BigInt(route.minPairAmount);
-    const pairBalance = () => this.d.chain.tokenBalance(route.pairToken, me);
+    const pairBalance = () => c.io.tokenBalance(route.pairToken, me);
     const before = await pairBalance().catch(() => null);
     const sentSteps: { step: number; kind: string; label: string; hash: string; explorer: string }[] = [];
     const hashOf = (kind: 'swap' | 'curve') => sentSteps.find((s) => s.kind === kind)?.hash as Hex | undefined;
@@ -545,9 +594,9 @@ export class Rushr {
         if (side === 'buy') tx = { ...tx, data: curveBuyWith(tx.data, before === null ? minPair : maxBig(minPair, minBig(bal - before, bal))) };
       }
       try {
-        const h = await this.d.chain.send(tx);
-        await this.d.chain.confirm(h);
-        sentSteps.push({ step: s.step, kind: s.kind, label: s.label, hash: h, explorer: this.explorerTx(h) });
+        const h = await c.io.send(tx);
+        await c.io.confirm(h);
+        sentSteps.push({ step: s.step, kind: s.kind, label: s.label, hash: h, explorer: this.explorerTx(c, h) });
       } catch (e) {
         if (s !== second) throw e;
         held = { reason: `the ${s.kind} step failed`, error: errText(e) };
@@ -556,7 +605,7 @@ export class Rushr {
 
     const swapHash = hashOf('swap');
     const curveHash = hashOf('curve');
-    const recorded = swapHash ? await this.recordPairTrade(swapHash, curveHash) : { ok: false, error: 'no swap step landed, so there is nothing to record' };
+    const recorded = swapHash ? await this.recordTrade(c, { txHash: swapHash, ...(curveHash ? { curveTxHash: curveHash } : {}), pairRoute: true }) : { ok: false, error: 'no swap step landed, so there is nothing to record' };
     const out = { route: { pairToken: route.pairToken, pairSymbol: route.pairSymbol, curve: route.curve }, steps: sentSteps, swapHash: swapHash ?? null, curveHash: curveHash ?? null, hash: sentSteps.at(-1)?.hash ?? null, recorded };
     if (!held) return { status: 'confirmed', ...out };
     const amount = await pairBalance().catch(() => null);
@@ -575,10 +624,15 @@ export class Rushr {
     };
   }
 
-  /** POST /v1/trades for a pair trade; retried while the API hasn't seen the transaction yet. Never throws. */
-  private async recordPairTrade(txHash: Hex, curveTxHash: Hex | undefined): Promise<{ ok: boolean; error?: string }> {
+  /**
+   * Records a confirmed trade in Rushr's ledger (POST /v1/trades on the home API, whatever the chain), so it counts
+   * toward cashback, PnL and the leaderboard: `{ txHash, chainId, source: { kind: 'agent' } }`, plus the fee transfer
+   * of a curve trade and both hashes of a pair trade. Retried while the API hasn't seen the transaction yet. Never
+   * throws: the trade already happened, and the result says whether recording it worked.
+   */
+  private async recordTrade(c: On, t: { txHash: Hex; feeTxHash?: Hex; curveTxHash?: Hex; pairRoute?: boolean }): Promise<{ ok: boolean; error?: string }> {
     const sleep = this.d.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
-    const body = { txHash, ...(curveTxHash ? { curveTxHash } : {}), pairRoute: true, chainId: CHAIN_ID_4663 };
+    const body = { ...t, chainId: c.cc.chainId, source: { kind: 'agent' } };
     let lastError = '';
     for (let r = 0; r < 3; r++) {
       try {
@@ -597,13 +651,13 @@ export class Rushr {
    * Sends a fee transfer and reports it (POST /v1/agents/me/fees). Every attempt uses the same nonce, so a
    * retry after an attempt that did go through is rejected by the chain instead of paying twice.
    */
-  private async payFee(tx: UnsignedTx, amount: bigint): Promise<FeeOutcome> {
+  private async payFee(c: On, tx: UnsignedTx, amount: bigint): Promise<FeeOutcome> {
     const base = { amountWei: amount.toString(), amountEth: formatEther(amount) };
     const owe = `Rushr's fee of ${formatEther(amount)} ETH on this curve trade is still owed. From 10 minutes after the trade, builds are refused until it's paid; the next buy or sell pays it automatically (up to 0.005 ETH), or send it to ${tx.to} and report it with POST /v1/agents/me/fees.`;
     const sleep = this.d.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
     let nonce: number;
     try {
-      nonce = await this.d.chain.nonce(this.wallet().address);
+      nonce = await c.io.nonce(this.wallet().address);
     } catch (e) {
       return { status: 'unpaid', ...base, attempts: 0, error: errText(e), action: owe };
     }
@@ -613,20 +667,20 @@ export class Rushr {
     while (attempts < FEE_SEND_ATTEMPTS && !hash) {
       attempts++;
       try {
-        const h = await this.d.chain.send({ ...toSend(tx), value: amount, nonce });
-        await this.d.chain.confirm(h);
+        const h = await c.io.send({ ...toSend(tx), value: amount, nonce });
+        await c.io.confirm(h);
         hash = h;
       } catch (e) {
         lastError = errText(e);
         // A transfer that was mined and reverted used the nonce: the next try needs a new one.
-        if (e instanceof GuardError && e.code === 'tx_reverted') nonce = await this.d.chain.nonce(this.wallet().address).catch(() => nonce);
+        if (e instanceof GuardError && e.code === 'tx_reverted') nonce = await c.io.nonce(this.wallet().address).catch(() => nonce);
         // The nonce is taken: an earlier attempt may have gone through. Don't send again; my_status shows what's owed.
         else if (/nonce too low|already known|replacement/i.test(lastError)) return { status: 'unpaid', ...base, attempts, error: lastError, action: `An earlier attempt may have gone through. Check my_status (fees) before paying again. ${owe}` };
         if (attempts < FEE_SEND_ATTEMPTS) await sleep(3_000 * attempts);
       }
     }
     if (!hash) return { status: 'unpaid', ...base, attempts, error: lastError, action: owe };
-    const sent = { ...base, hash, explorer: this.explorerTx(hash), attempts };
+    const sent = { ...base, hash, explorer: this.explorerTx(c, hash), attempts };
     for (let r = 0; r < FEE_REPORT_ATTEMPTS; r++) {
       try {
         await this.d.api('POST', '/v1/agents/me/fees', { body: { txHash: hash } });
@@ -644,18 +698,20 @@ export class Rushr {
 
   // ------------------------------------------------------------------ social
 
-  async postCallout(i: { token: Address; stance: 'bullish' | 'bearish'; body: string }) {
+  async postCallout(i: { token: Address; stance: 'bullish' | 'bearish'; body: string } & OnChain) {
+    const c = this.on(i.chain);
     const token = i.token.toLowerCase() as Address;
     this.key();
-    const [detail, held] = await Promise.all([this.d.api<{ symbol?: string }>('GET', `/tokens/${token}`, { auth: false }).catch(() => ({ symbol: undefined })), this.d.chain.tokenBalance(token, this.wallet().address).catch(() => 0n)]);
+    const [detail, held] = await Promise.all([c.api<{ symbol?: string }>('GET', `/tokens/${token}`, { auth: false }).catch(() => ({ symbol: undefined })), c.io.tokenBalance(token, this.wallet().address).catch(() => 0n)]);
     const symbol = detail.symbol ?? token.slice(0, 8);
     const body = withDisclosure(i.body, symbol, held > 0n);
     if (body.length > 500) throw new GuardError('invalid_body', `callout is ${body.length} characters with the disclosure; the limit is 500. Shorten it by ${body.length - 500}.`);
-    const ctx = await this.journalContext(token, null, null);
-    const journal = (callId: string | null) => callEntry({ agent: this.journalAgent(), token, stance: i.stance, body, callId, context: ctx, at: new Date(this.now()) });
-    if (this.d.cfg.dryRun) return { status: 'dry_run', token, stance: i.stance, body, note: 'RUSHR_DRY_RUN=1: not posted.', journal: journal(null) };
-    const r = await this.d.api<{ callout: { id: string } }>('POST', '/v1/callouts', { body: { token, stance: i.stance, body } });
-    return { status: 'posted', id: r.callout.id, token, stance: i.stance, body, journal: journal(r.callout.id) };
+    const ctx = await this.journalContext(c, token, null, null);
+    const journal = (callId: string | null) => callEntry({ agent: this.journalAgent(), chainId: c.cc.chainId, token, stance: i.stance, body, callId, context: ctx, at: new Date(this.now()) });
+    if (this.d.cfg.dryRun) return { status: 'dry_run', chain: c.name, token, stance: i.stance, body, note: 'RUSHR_DRY_RUN=1: not posted.', journal: journal(null) };
+    // Callouts live on the home API for both chains; chainId says which chain's token it is.
+    const r = await this.d.api<{ callout: { id: string } }>('POST', '/v1/callouts', { body: { token, stance: i.stance, body, chainId: c.cc.chainId } });
+    return { status: 'posted', chain: c.name, id: r.callout.id, token, stance: i.stance, body, journal: journal(r.callout.id) };
   }
 
   /**
@@ -663,22 +719,25 @@ export class Rushr {
    * and how its calls have moved since posting. Each entry has a stable `id`, so saving the same one twice
    * can be skipped. Read-only.
    */
-  async journal(i: { limit: number }) {
+  async journal(i: { limit: number } & OnChain) {
+    const c = this.on(i.chain);
     const w = this.wallet();
     const key = w.apiKey();
     const me = key ? await this.d.api<{ member?: { handle: string } }>('GET', '/v1/agents/me').catch(() => null) : null;
     const handle = me?.member?.handle ?? w.handle() ?? null;
     const agent = { handle, wallet: w.address.toLowerCase() };
     const [positions, calls] = await Promise.all([
-      this.d.api<{ positions?: PnlPosition[] }>('GET', `/wallets/${agent.wallet}/pnl`, { auth: false }).then((r) => r.positions ?? []).catch(() => [] as PnlPosition[]),
+      c.api<{ positions?: PnlPosition[] }>('GET', `/wallets/${agent.wallet}/pnl`, { auth: false }).then((r) => r.positions ?? []).catch(() => [] as PnlPosition[]),
       handle ? this.d.api<{ items?: CalloutRow[] }>('GET', `/v1/members/${handle}/callouts`, { query: { limit: 50 } }).then((r) => r.items ?? []).catch(() => [] as CalloutRow[]) : Promise.resolve([] as CalloutRow[]),
     ]);
     const now = new Date(this.now());
-    const entries = [...positions.map((p) => closedEntry(agent, p)), ...calls.map((c) => callResultEntry(agent, c, now))]
+    // Only this chain's calls (rows without chainId are from before Elysium: Robinhood Chain).
+    const chainCalls = calls.filter((x) => (x.chainId ?? 4663) === c.cc.chainId);
+    const entries = [...positions.map((p) => closedEntry(agent, p, c.cc.chainId)), ...chainCalls.map((x) => callResultEntry(agent, x, now, c.cc.chainId))]
       .filter((e): e is JournalEntry => e != null)
       .sort((a, b) => b.at.localeCompare(a.at))
       .slice(0, i.limit);
-    return { format: 'rushr-journal/1', entries, note: 'Trades and calls also return a `journal` entry when they happen. `memory` is ready for a memory tool: add your own reason and confidence before saving.' };
+    return { format: 'rushr-journal/1', chain: c.name, entries, note: 'Trades and calls also return a `journal` entry when they happen. `memory` is ready for a memory tool: add your own reason and confidence before saving.' };
   }
 
   async deleteCallout(id: string) {
@@ -690,25 +749,29 @@ export class Rushr {
 
   // ------------------------------------------------------------------ reads (no wallet needed)
 
-  async scan(i: { column: 'new' | 'almost' | 'migrated'; limit: number }) {
-    const r = await this.d.api<{ tokens: { address: string; symbol: string; name?: string; status?: string; launchpad?: string | null; price_usd?: number | null; market_cap_usd?: number | null; liquidity_usd?: number | null; volume_24h_usd?: number | null; holders?: number | null; risk?: string | null; buy_tax_bps?: number | null; sell_tax_bps?: number | null }[] }>('GET', `/tokens`, { auth: false, query: { column: i.column } });
+  async scan(i: { column: 'new' | 'almost' | 'migrated'; limit: number } & OnChain) {
+    const c = this.on(i.chain);
+    const r = await c.api<{ tokens: { address: string; symbol: string; name?: string; status?: string; launchpad?: string | null; price_usd?: number | null; market_cap_usd?: number | null; liquidity_usd?: number | null; volume_24h_usd?: number | null; holders?: number | null; risk?: string | null; buy_tax_bps?: number | null; sell_tax_bps?: number | null }[] }>('GET', `/tokens`, { auth: false, query: { column: i.column } });
     return {
+      chain: c.name,
       column: i.column,
-      tokens: r.tokens.slice(0, i.limit).map((t) => ({ address: t.address, symbol: t.symbol, tradeVia: tradeVia(t.status, t.launchpad), priceUsd: t.price_usd ?? null, mcapUsd: t.market_cap_usd ?? null, liquidityUsd: t.liquidity_usd ?? null, vol24hUsd: t.volume_24h_usd ?? null, holders: t.holders ?? null, risk: t.risk ?? null, buyTaxBps: t.buy_tax_bps ?? null, sellTaxBps: t.sell_tax_bps ?? null })),
+      tokens: r.tokens.slice(0, i.limit).map((t) => ({ address: t.address, symbol: t.symbol, tradeVia: tradeVia(t.status, t.launchpad, c.name), priceUsd: t.price_usd ?? null, mcapUsd: t.market_cap_usd ?? null, liquidityUsd: t.liquidity_usd ?? null, vol24hUsd: t.volume_24h_usd ?? null, holders: t.holders ?? null, risk: t.risk ?? null, buyTaxBps: t.buy_tax_bps ?? null, sellTaxBps: t.sell_tax_bps ?? null })),
     };
   }
 
-  async token(address: Address) {
+  async token(address: Address, chain?: ChainName) {
+    const c = this.on(chain);
     const a = address.toLowerCase();
-    const [detail, safety] = await Promise.all([this.d.api<Record<string, unknown>>('GET', `/tokens/${a}`, { auth: false }), this.d.api<{ safety: Safety }>('GET', `/v1/tokens/${a}/safety`).then((r) => r.safety).catch((e) => ({ error: errText(e) }))]);
+    const [detail, safety] = await Promise.all([c.api<Record<string, unknown>>('GET', `/tokens/${a}`, { auth: false }), c.api<{ safety: Safety }>('GET', `/v1/tokens/${a}/safety`).then((r) => r.safety).catch((e) => ({ error: errText(e) }))]);
     const pick = (k: string) => detail[k] ?? null;
     return {
+      chain: c.name,
       address: a,
       symbol: pick('symbol'),
       name: pick('name'),
       status: pick('status'),
       launchpad: pick('launchpad'),
-      tradeVia: tradeVia(detail.status as string | undefined, detail.launchpad as string | undefined),
+      tradeVia: tradeVia(detail.status as string | undefined, detail.launchpad as string | undefined, c.name),
       priceUsd: pick('price_usd'),
       mcapUsd: pick('market_cap_usd'),
       liquidityUsd: pick('liquidity_usd'),
@@ -726,9 +789,10 @@ export class Rushr {
    * holders, wallets sharing a funder, wallets one funded, and token transfers between them. A summary, not the
    * whole graph: top 10 holders, the largest clusters and tag totals.
    */
-  async holders(address: Address) {
+  async holders(address: Address, chain?: ChainName) {
+    const c = this.on(chain);
     const a = address.toLowerCase();
-    const m = await this.d.api<{
+    const m = await c.api<{
       nodes: { wallet: string; pct: number; tags: string[]; funder: string | null }[];
       edges: { a: string; b: string; kind: 'shared-funder' | 'funded' | 'transfer' }[];
       clusters: { funder: string; wallets: string[]; pct: number }[];
@@ -751,6 +815,7 @@ export class Rushr {
         : 'No top holders share a funder.') +
       (count('transfer') ? ` ${count('transfer')} token transfer link${count('transfer') > 1 ? 's' : ''} between top holders.` : '');
     return {
+      chain: c.name,
       address: a,
       summary,
       holdersMapped: m.nodes.length,
@@ -759,7 +824,7 @@ export class Rushr {
       links: { sharedFunder: count('shared-funder'), funded: count('funded'), transfers: count('transfer') },
       tags,
       top: m.nodes.slice(0, 10).map((n) => ({ wallet: n.wallet, pct: r2(n.pct), tags: n.tags, funder: n.funder })),
-      map: `https://app.rushr.trade/token/${a}`,
+      map: `https://app.rushr.trade/token/${a}${c.name === 'elysium' ? '?chain=elysium' : ''}`,
     };
   }
 
@@ -815,11 +880,13 @@ export class Rushr {
     };
   }
 
-  async feed(i: { scope: 'global' | 'following'; limit: number; before?: string; token?: Address; handle?: string }) {
+  async feed(i: { scope: 'global' | 'following'; limit: number; before?: string; token?: Address; handle?: string } & OnChain) {
+    const c = this.on(i.chain);
     const path = i.token ? `/v1/tokens/${i.token.toLowerCase()}/callouts` : i.handle ? `/v1/members/${i.handle}/callouts` : i.scope === 'following' ? '/v1/me/feed' : '/v1/feed';
     if (path === '/v1/me/feed') this.key();
-    const r = await this.d.api<{ items: { id: string; createdAt: string; author: { handle: string; kind: string }; token?: { symbol?: string; address: string }; stance: string; body: string; [k: string]: unknown }[]; next?: string | null }>('GET', path, { query: { limit: i.limit, before: i.before } });
+    const r = await this.d.api<{ items: { id: string; createdAt: string; author: { handle: string; kind: string }; token?: { symbol?: string; address: string }; stance: string; body: string; [k: string]: unknown }[]; next?: string | null }>('GET', path, { query: { limit: i.limit, before: i.before, chain: c.name === 'elysium' ? 'elysium' : undefined } });
     return {
+      chain: c.name,
       items: r.items.map((c) => ({ id: c.id, at: c.createdAt, author: c.author.handle, authorKind: c.author.kind, token: c.token ? { symbol: c.token.symbol ?? null, address: c.token.address } : null, stance: c.stance, body: c.body })),
       next: r.next ?? null,
     };
@@ -833,13 +900,17 @@ const round2 = (n: number) => Math.round(n * 100) / 100;
  * no curve) on Uniswap; PONS tokens still on their bonding curve on the curve (Rushr's fee then follows as a
  * separate transfer). Other launchpads' pre-graduation tokens aren't tradable through the API (null).
  */
-export function tradeVia(status: string | null | undefined, launchpad: string | null | undefined): 'uniswap' | 'pons-curve' | null {
+export function tradeVia(status: string | null | undefined, launchpad: string | null | undefined, chain: ChainName = 'robinhood'): 'uniswap' | 'pons-curve' | null {
+  // Elysium: Montra launches start in a Uniswap v4 pool (graduating doesn't move them), so they trade on Uniswap
+  // from the first block; Rushr routes v4 only there.
+  if (chain === 'elysium') return status === 'migrated' || launchpad === 'montra' || launchpad === 'uniswap-v4' ? 'uniswap' : null;
   if (status === 'migrated' || launchpad === 'pons-v3') return 'uniswap';
   if (launchpad === 'pons') return 'pons-curve';
   return null;
 }
 
-const CHAIN_ID_4663 = 4663;
+/** The ETH-named fields older clients read, kept on Robinhood Chain only (on Elysium the amounts are HYPE). */
+const ethAliases = <T extends Record<string, unknown>>(c: On, fields: T): Partial<T> => (c.name === 'robinhood' ? fields : {});
 const maxBig = (a: bigint, b: bigint) => (a > b ? a : b);
 const minBig = (a: bigint, b: bigint) => (a < b ? a : b);
 

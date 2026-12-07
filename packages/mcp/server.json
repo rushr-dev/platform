@@ -2,8 +2,8 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.rushr-dev/mcp",
   "title": "Rushr",
-  "description": "Trade Robinhood Chain tokens on Uniswap and PONS curves, post callouts, read the leaderboard. Local.",
-  "version": "0.5.1",
+  "description": "Trade Robinhood Chain and Elysium tokens, post callouts, read the leaderboard. Local, non-custodial.",
+  "version": "0.6.0",
   "websiteUrl": "https://rushr.trade",
   "repository": { "url": "https://github.com/rushr-dev/platform", "source": "github", "subfolder": "packages/mcp" },
   "packages": [
@@ -11,7 +11,7 @@
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@rushr/mcp",
-      "version": "0.5.1",
+      "version": "0.6.0",
       "runtimeHint": "npx",
       "transport": { "type": "stdio" },
       "environmentVariables": [
@@ -20,6 +20,9 @@
         { "name": "RUSHR_API_KEY", "description": "Existing rk_ API key, if the wallet is already registered and the key isn't stored next to it.", "isRequired": false, "isSecret": true },
         { "name": "RUSHR_MAX_TRADE_USD", "description": "Largest single buy in USD.", "default": "10", "isRequired": false },
         { "name": "RUSHR_DAILY_USD", "description": "USD put into buys over any rolling 24 hours.", "default": "50", "isRequired": false },
+        { "name": "RUSHR_CHAIN", "description": "Default chain when a tool call names none: robinhood (ETH) or elysium (HYPE).", "default": "robinhood", "isRequired": false },
+        { "name": "RUSHR_ELYSIUM_RPC_URL", "description": "Your own Elysium RPC (default: the public one).", "isRequired": false },
+        { "name": "RUSHR_GAS_RESERVE_HYPE", "description": "HYPE always left for gas on Elysium (at least 0.01).", "default": "0.05", "isRequired": false },
         { "name": "RUSHR_DRY_RUN", "description": "Set to 1 to build and simulate trades without ever signing or sending.", "default": "0", "isRequired": false }
       ]
     }

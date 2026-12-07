@@ -134,7 +134,7 @@ describe('pair-curve trades through the MCP server', () => {
     const d = decodeFunctionData({ abi: ponsCurveAbi, data: chain.sent[2]!.data });
     expect(d.args).toEqual([MIN_PAIR + 5n, 1n, expect.stringMatching(/^0x/)]);
     expect(r.json).toMatchObject({ swapHash: r.json.steps[1].hash, curveHash: r.json.steps[2].hash, recorded: { ok: true }, pairRoute: { pairSymbol: 'ANT' } });
-    expect(records(api)).toEqual([{ txHash: r.json.swapHash, curveTxHash: r.json.curveHash, pairRoute: true, chainId: 4663 }]);
+    expect(records(api)).toEqual([{ txHash: r.json.swapHash, curveTxHash: r.json.curveHash, pairRoute: true, chainId: 4663, source: { kind: 'agent' } }]);
     expect(r.json.fee).toBeUndefined();
   });
 
@@ -157,7 +157,7 @@ describe('pair-curve trades through the MCP server', () => {
     expect(r.json.pairTokenHeld).toEqual({ token: PAIR, symbol: 'ANT', amount: (MIN_PAIR - 1n).toString() });
     expect(r.json.message).toMatch(/now holds 0\.000000000000999999 ANT/);
     expect(r.json.action).toMatch(/curve .* yourself|sell the ANT/);
-    expect(records(api)).toEqual([{ txHash: r.json.swapHash, pairRoute: true, chainId: 4663 }]);
+    expect(records(api)).toEqual([{ txHash: r.json.swapHash, pairRoute: true, chainId: 4663, source: { kind: 'agent' } }]);
   });
 
   it('buy: a failed curve step reports that the wallet holds the pair token', async () => {
@@ -167,7 +167,7 @@ describe('pair-curve trades through the MCP server', () => {
     const r = await call('buy', { token: TOKEN, usd: 6 });
     expect(r.json).toMatchObject({ status: 'pair_token_held', curveHash: null, error: 'fetch failed', pairTokenHeld: { amount: MIN_PAIR.toString() } });
     expect(r.json.message).toMatch(/the curve step failed/);
-    expect(records(api)).toEqual([{ txHash: r.json.swapHash, pairRoute: true, chainId: 4663 }]);
+    expect(records(api)).toEqual([{ txHash: r.json.swapHash, pairRoute: true, chainId: 4663, source: { kind: 'agent' } }]);
   });
 
   it('buy: a failed swap step is a plain error; nothing more is sent and nothing recorded', async () => {
@@ -189,7 +189,7 @@ describe('pair-curve trades through the MCP server', () => {
     expect(sends(chain.log)).toEqual([`send:${token}`, `send:${pair}`, 'send:0x000000000022d473030f116ddee9f6b43ac78ba3', `send:${curve}`, `send:${ur}`]);
     const built = pairBuilt('sell', AMOUNT, TRADER, TOKEN as Address, MIN_PAIR);
     expect(chain.sent[4]).toMatchObject({ value: 0n, data: built.steps![4]!.tx.data });
-    expect(records(api)).toEqual([{ txHash: r.json.swapHash, curveTxHash: r.json.curveHash, pairRoute: true, chainId: 4663 }]);
+    expect(records(api)).toEqual([{ txHash: r.json.swapHash, curveTxHash: r.json.curveHash, pairRoute: true, chainId: 4663, source: { kind: 'agent' } }]);
   });
 
   it('sell: a failed swap step leaves the pair token in the wallet and says how to sell it', async () => {
