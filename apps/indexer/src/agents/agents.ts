@@ -9,7 +9,8 @@ import { IP_LIMITS, MAX_OUTSTANDING_NONCES } from '@rushr/agents/limits';
 import { buildMessage, NONCE_TTL_MS, peekSiwe, verifySiwe, type Purpose } from '@rushr/agents/siwe';
 import { prepareSwap, toJsonSafe } from '@rushr/trade/agent';
 import { probeTokenSafety } from '@rushr/trade/simulate';
-import { viemChainOf } from '@rushr/trade/chain';
+import { robinhoodChain, viemChainOf } from '@rushr/trade/chain';
+import { RUSHR_CHAIN_ID, setRushrChainClient } from '@rushr/trade/holder';
 import { activeChain } from '@rushr/core';
 import { isTradeError } from '@rushr/trade/errors';
 import { resolveConfig } from '@rushr/trade/config';
@@ -279,6 +280,13 @@ export function approvalTx(a: Approval, nowSec = Math.floor(Date.now() / 1000)):
   };
 }
 
+let rushrReaderSet = false;
+function rushrReader(rpcUrl: string | undefined) {
+  if (rushrReaderSet) return;
+  rushrReaderSet = true;
+  setRushrChainClient(createPublicClient({ chain: robinhoodChain, transport: http(rpcUrl || robinhoodChain.rpcUrls.default.http[0]) }) as never);
+}
+
 const isInsufficientFunds = (msg: string) => /-38014|insufficient funds/i.test(msg);
 
 async function prepare(c: C, mode: 'quote' | 'build') {
@@ -295,6 +303,9 @@ async function prepare(c: C, mode: 'quote' | 'build') {
   if (mode === 'build') riskGate(req.side, safety, acceptRisk);
   // This worker's chain (Robinhood Chain on api.rushr.trade, Elysium on api-elysium.rushr.trade) and its RPC.
   const client = createPublicClient({ chain: viemChainOf(activeChain().id), transport: http(c.env.RPC_URL) });
+  // $RUSHR lives on Robinhood Chain: on other chains the holder discount reads it there (one cached balanceOf per
+  // trader a minute), so agents get the same discount the ledger expects.
+  if (activeChain().id !== RUSHR_CHAIN_ID) rushrReader(c.env.HOME_RPC_URL);
   if (await maybeOnCurve(sql, req.token)) {
     const curve = await liveCurve(client as never, req.token, req.trader).catch(() => null);
     if (curve) return curveTrade(c, m, { req, curve, mode, safety, acceptRisk, acceptImpact, simulate, client });

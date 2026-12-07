@@ -26,6 +26,8 @@ export interface Env {
   AGENT_TRADE_ONLY?: string;
   /** The home (Robinhood Chain) API, for agent sign-in in trade-only mode. Default https://api.rushr.trade. */
   HOME_API_URL?: string;
+  /** Robinhood Chain RPC on other chains' workers, for $RUSHR holder discounts (default: Robinhood Chain's public RPC). */
+  HOME_RPC_URL?: string;
   /** Override for the chain's public RPC (treasury balances on /transparency; tests point it nowhere). */
   PUBLIC_RPC_URL?: string;
   /** Bearer token for /admin/* in production (wrangler secret). */
