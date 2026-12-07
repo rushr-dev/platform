@@ -1,3 +1,4 @@
+import { dbText } from './text';
 import type { Sql } from 'postgres';
 import { decodeFunctionResult, encodeFunctionData, parseAbi, type Hex } from 'viem';
 import { ambiguousUrls, classifyLinks, harvestPackedUrls, harvestStrings, httpCandidates, metadataUris } from '@rushr/core';
@@ -125,6 +126,11 @@ export async function resolveMetadata(sql: Sql, rpc: Rpc, token: string, opts: {
       links.twitter ??= dex.twitter;
       links.telegram ??= dex.telegram;
     }
+  }
+  // Launchpad metadata is user-written: no NUL characters into Postgres text (see dbText in pipeline.ts).
+  for (const k of ['image', 'website', 'twitter', 'telegram', 'description'] as const) {
+    const v = links[k];
+    if (typeof v === 'string') (links as unknown as Record<string, string>)[k] = dbText(v);
   }
   await sql`
     update tokens set

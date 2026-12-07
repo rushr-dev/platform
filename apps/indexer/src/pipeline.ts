@@ -1,3 +1,4 @@
+import { dbText } from './text';
 import type { Sql, TransactionSql } from 'postgres';
 import type { Address, Hex } from 'viem';
 import {
@@ -295,8 +296,8 @@ export class Pipeline {
       if (fresh.length) {
         const rows = fresh.map((l, i) => ({
           address: l.token,
-          name: meta[i]!.name.slice(0, 200),
-          symbol: meta[i]!.symbol.slice(0, 64),
+          name: dbText(meta[i]!.name).slice(0, 200),
+          symbol: dbText(meta[i]!.symbol).slice(0, 64),
           decimals: meta[i]!.decimals,
           total_supply: meta[i]!.totalSupply.toString(),
           supply_block: meta[i]!.supplyBlock?.toString() ?? null,
@@ -638,7 +639,7 @@ export class Pipeline {
     await this.sql.begin(async (tx) => {
       if (newTokens.length) {
         const rows = newTokens.map((n, i) => ({
-          address: n.token, name: meta[i]!.name.slice(0, 200), symbol: meta[i]!.symbol.slice(0, 64), decimals: meta[i]!.decimals,
+          address: n.token, name: dbText(meta[i]!.name).slice(0, 200), symbol: dbText(meta[i]!.symbol).slice(0, 64), decimals: meta[i]!.decimals,
           total_supply: meta[i]!.totalSupply.toString(), supply_block: meta[i]!.supplyBlock?.toString() ?? null,
           deployer: creators.get(n.origin.tx) ?? ZERO, launchpad: n.pad,
           created_block: n.origin.block.toString(), created_at: new Date(n.origin.time * 1000), quote: newPools.find((p) => p.token === n.token)!.quote,
