@@ -16,6 +16,18 @@ export const v1 = new Hono<Ctx>();
 
 v1.onError((e, c) => errorResponse(c, e));
 v1.notFound((c) => c.json({ error: { code: 'not_found', message: 'No such endpoint.', docs: 'https://rushr.trade/llms.txt' } }, 404));
+/**
+ * Trade-only mode (AGENT_TRADE_ONLY=1, a non-home chain's indexer such as api-elysium.rushr.trade): only this chain's
+ * agent trade API. Everything else (sign-up, keys, members, social, the trade ledger) is on the home API.
+ */
+export const TRADE_ONLY_PATHS = /^\/v1\/(trade\/(quote|build)|tokens\/0x[0-9a-fA-F]{40}\/safety|llms\.txt)$/;
+v1.use('*', async (c, next) => {
+  if (c.env.AGENT_TRADE_ONLY === '1' && !TRADE_ONLY_PATHS.test(c.req.path)) {
+    const home = c.env.HOME_API_URL ?? 'https://api.rushr.trade';
+    return c.json({ error: { code: 'not_on_this_api', message: `This API serves quotes, builds and token safety only. Use ${home}${c.req.path} for this endpoint.`, docs: 'https://rushr.trade/llms.txt' } }, 404);
+  }
+  await next();
+});
 v1.use('*', flag('AGENTS_ENABLED', 'The members API'), db, ip, body, auth);
 // The documented read limit for agents: every GET with an API key counts (60/min per key). Expensive
 // public reads are limited for everyone in their handlers (expensiveRead).

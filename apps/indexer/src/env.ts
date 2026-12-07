@@ -4,6 +4,8 @@ import type { Backfiller } from './backfill';
 import type { Gateway } from './gateway';
 import type { RpcBudget, TokenHydrator } from './hydrator';
 import { getChain, setActiveChain, type ChainConfig } from '@rushr/core';
+import { TRADE_CHAINS } from '@rushr/trade/addresses';
+import { setTradeChain } from '@rushr/trade/config';
 
 export interface Env {
   CHAIN_ID: string;
@@ -16,6 +18,14 @@ export interface Env {
   ELYSIUM_RPC_URL?: string;
   /** Elysium's API (default https://api-elysium.rushr.trade): HYPE/USD for cashback totals, Elysium token prices for calls. */
   ELYSIUM_API_URL?: string;
+  /**
+   * '1' on a non-home chain's indexer (Elysium): /v1 serves only the agent trade API (quotes, unsigned builds,
+   * token safety) for this chain. Members, keys, social and the ledger stay on the home API; agent keys are
+   * checked there (GET /v1/me/identity on HOME_API_URL).
+   */
+  AGENT_TRADE_ONLY?: string;
+  /** The home (Robinhood Chain) API, for agent sign-in in trade-only mode. Default https://api.rushr.trade. */
+  HOME_API_URL?: string;
   /** Override for the chain's public RPC (treasury balances on /transparency; tests point it nowhere). */
   PUBLIC_RPC_URL?: string;
   /** Bearer token for /admin/* in production (wrangler secret). */
@@ -106,5 +116,8 @@ export function dbUrl(env: Env): string {
 export function useChain(env: Pick<Env, 'CHAIN_ID'>): ChainConfig {
   const chain = getChain(env.CHAIN_ID || undefined);
   setActiveChain(chain);
+  // @rushr/trade follows the same chain (its router, Permit2, treasury): one chain per worker, so no
+  // per-request switching. Chains Rushr doesn't trade on keep the default.
+  if (TRADE_CHAINS[chain.id]) setTradeChain(chain.id);
   return chain;
 }

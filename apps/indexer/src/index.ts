@@ -48,7 +48,8 @@ app.use('*', async (c, next) => {
   // x402 settlement, stocks, the treasury page). Read-only chains keep market data, tokens and the trenches.
   const path = c.req.path;
   const off =
-    (!chain.features.trading && /^\/(v1\/(trades?|me\/(trades|cashback|referrals))(\/|$)|transparency(\/|$))/.test(path)) ||
+    // (/v1/trades is the ledger, home API only; /v1/trade/* is the agent trade API, gated by AGENT_TRADE_ENABLED.)
+    (!chain.features.trading && /^\/(v1\/(trades|me\/(trades|cashback|referrals))(\/|$)|transparency(\/|$))/.test(path)) ||
     (!chain.features.x402 && /^\/(x402|\.well-known\/x402)(\/|$)/.test(path)) ||
     (!chain.features.stocks && /^\/stocks(\/|$)/.test(path));
   if (off) return c.json({ error: { code: 'not_on_this_chain', message: `Not available on ${chain.name}.` } }, 404);

@@ -9,7 +9,8 @@ import { IP_LIMITS, MAX_OUTSTANDING_NONCES } from '@rushr/agents/limits';
 import { buildMessage, NONCE_TTL_MS, peekSiwe, verifySiwe, type Purpose } from '@rushr/agents/siwe';
 import { prepareSwap, toJsonSafe } from '@rushr/trade/agent';
 import { probeTokenSafety } from '@rushr/trade/simulate';
-import { robinhoodChain } from '@rushr/trade/chain';
+import { viemChainOf } from '@rushr/trade/chain';
+import { activeChain } from '@rushr/core';
 import { isTradeError } from '@rushr/trade/errors';
 import { resolveConfig } from '@rushr/trade/config';
 import { erc20Abi, permit2Abi } from '@rushr/trade/abis';
@@ -129,6 +130,20 @@ agents.get('/agents/me', async (c) => {
   return c.json({ member: publicMember(m), keys, currentKey: c.var.viewer.keyId ?? null }, 200, PRIVATE);
 });
 
+/**
+ * Who this API key belongs to (agents only): the member, the key id and its scopes. Chain-specific agent APIs
+ * (api-elysium.rushr.trade in trade-only mode) call this to check an agent key, since keys live on this API only.
+ */
+agents.get('/me/identity', async (c) => {
+  const m = requireMember(c, { kind: 'agent' });
+  const v = c.var.viewer;
+  return c.json(
+    { member: { id: m.id, kind: m.kind, handle: m.handle, wallet: m.wallet, owner_id: m.owner_id, status: m.status }, keyId: v.keyId ?? null, scopes: v.scopes ?? [] },
+    200,
+    PRIVATE,
+  );
+});
+
 agents.delete('/agents/me/keys/:id', async (c) => {
   const m = requireMember(c, { kind: 'agent' });
   const rows = await c.var.sql`update api_keys set revoked_at = now() where id = ${c.req.param('id')} and member_id = ${m.id} and revoked_at is null returning id`;
@@ -198,13 +213,17 @@ function swapRequest(c: C, m: MemberRow) {
   if (!isAddr(token)) throw fail(422, 'invalid_field', 'token must be a token address.', { field: 'token' });
   const side = b.side;
   if (side !== 'buy' && side !== 'sell') throw fail(422, 'invalid_field', 'side is buy or sell.', { field: 'side' });
-  const quoteAsset = b.quoteAsset ?? 'ETH';
-  if (quoteAsset !== 'ETH' && quoteAsset !== 'USDG') throw fail(422, 'invalid_field', 'quoteAsset is ETH or USDG.', { field: 'quoteAsset' });
+  // 'ETH' / 'USDG' mean this chain's native token and stablecoin (HYPE / USDC on Elysium); their symbols work too.
+  const chain = activeChain();
+  const raw = b.quoteAsset ?? 'ETH';
+  const quoteAsset = raw === chain.nativeSymbol ? 'ETH' : raw === chain.stable.symbol ? 'USDG' : raw;
+  if (quoteAsset !== 'ETH' && quoteAsset !== 'USDG')
+    throw fail(422, 'invalid_field', `quoteAsset is ${chain.nativeSymbol} (or ETH) or ${chain.stable.symbol} (or USDG).`, { field: 'quoteAsset' });
   let amountIn: bigint;
   try {
     amountIn = BigInt(String(b.amountIn));
   } catch {
-    throw fail(422, 'invalid_field', 'amountIn is a raw integer string (wei for ETH, 6 decimals for USDG, token base units for sells).', { field: 'amountIn' });
+    throw fail(422, 'invalid_field', `amountIn is a raw integer string (18 decimals for ${chain.nativeSymbol}, ${chain.stable.decimals} for ${chain.stable.symbol}, token base units for sells).`, { field: 'amountIn' });
   }
   if (amountIn <= 0n) throw fail(422, 'invalid_field', 'amountIn must be positive.', { field: 'amountIn' });
   const slippageBps = b.slippageBps === undefined ? undefined : Number(b.slippageBps);
@@ -242,6 +261,7 @@ const PROBE_ETH_WEI = 10n ** 16n; // 0.01 ETH
 
 /** PONS tokens our index still shows on their bonding curve (the chain has the final word: liveCurve). */
 async function maybeOnCurve(sql: Sql, token: string): Promise<boolean> {
+  if (!activeChain().features.ponsTax) return false; // PONS curves are Robinhood Chain only
   const [t] = await sql<{ launchpad: string | null; status: string }[]>`select launchpad, status from tokens where address = ${token}`;
   return t?.launchpad === 'pons' && t.status !== 'migrated';
 }
@@ -268,11 +288,13 @@ async function prepare(c: C, mode: 'quote' | 'build') {
   const sql = c.var.sql;
   await limit(c, mode);
   // An overdue fee on an earlier curve trade blocks builds (quotes stay open), before any other work.
-  if (mode === 'build') await assertFeesPaid(sql, c.env.RPC_URL, m);
+  // (Curve trades and their follow-up fees exist only where PONS does: Robinhood Chain.)
+  if (mode === 'build' && activeChain().features.ponsTax) await assertFeesPaid(sql, c.env.RPC_URL, m);
   const safety = await safetyOf(sql, req.token);
   refreshSignalsIfStale(c, req.token, safety.updatedAt);
   if (mode === 'build') riskGate(req.side, safety, acceptRisk);
-  const client = createPublicClient({ chain: robinhoodChain, transport: http(c.env.RPC_URL) });
+  // This worker's chain (Robinhood Chain on api.rushr.trade, Elysium on api-elysium.rushr.trade) and its RPC.
+  const client = createPublicClient({ chain: viemChainOf(activeChain().id), transport: http(c.env.RPC_URL) });
   if (await maybeOnCurve(sql, req.token)) {
     const curve = await liveCurve(client as never, req.token, req.trader).catch(() => null);
     if (curve) return curveTrade(c, m, { req, curve, mode, safety, acceptRisk, acceptImpact, simulate, client });
@@ -336,7 +358,7 @@ async function prepare(c: C, mode: 'quote' | 'build') {
     );
   } catch (e) {
     if (isTradeError(e)) {
-      if (isInsufficientFunds(e.message)) throw fail(422, 'insufficient_funds', 'Not enough ETH in the wallet for this trade and gas.');
+      if (isInsufficientFunds(e.message)) throw fail(422, 'insufficient_funds', `Not enough ${activeChain().nativeSymbol} in the wallet for this trade and gas.`);
       throw fail(422, `trade_${e.code}`, e.message);
     }
     throw e;

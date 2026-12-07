@@ -148,6 +148,36 @@ export function allowedOrigin(origin: string | undefined, requestUrl: string, co
 const MEMBER_COLUMNS = 'id, kind, origin, handle, wallet, privy_did, owner_id, display_name, bio, avatar_url, banner_url, x_username, x_verified, followers, following, status, runs_on, runs_on_url, runs_on_agent_id, runs_on_status, created_at';
 export const memberColumns = MEMBER_COLUMNS;
 
+/** Agent identities checked on the home API (trade-only mode), per key hash, for REMOTE_TTL_MS. */
+const REMOTE_TTL_MS = 60_000;
+const remoteIds = new Map<string, { at: number; viewer: Viewer | null }>();
+
+/**
+ * Trade-only mode (a non-home chain's API): agent keys live on the home API, so ask it who this key is
+ * (GET /v1/me/identity), cached a minute per key. A revoked key or a suspended account is refused within that minute.
+ */
+export async function remoteAgent(homeApi: string, token: string, fetchFn: typeof fetch = fetch): Promise<Viewer | null> {
+  const key = await sha256Hex(token);
+  const hit = remoteIds.get(key);
+  if (hit && Date.now() - hit.at < REMOTE_TTL_MS) return hit.viewer;
+  const r = await fetchFn(`${homeApi}/v1/me/identity`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(5_000) }).catch(() => null);
+  if (!r) throw fail(503, 'auth_unavailable', 'Could not check the API key right now. Try again.');
+  if (r.status === 401 || r.status === 403) {
+    await r.body?.cancel().catch(() => undefined);
+    remoteIds.set(key, { at: Date.now(), viewer: null });
+    return null;
+  }
+  if (!r.ok) {
+    await r.body?.cancel().catch(() => undefined);
+    throw fail(503, 'auth_unavailable', 'Could not check the API key right now. Try again.');
+  }
+  const b = (await r.json()) as { member: Pick<MemberRow, 'id' | 'kind' | 'handle' | 'wallet' | 'owner_id' | 'status'>; keyId: string | null; scopes: string[] };
+  const viewer: Viewer = { member: { ...b.member, wallet: b.member.wallet.toLowerCase() } as MemberRow, keyId: b.keyId ?? undefined, scopes: b.scopes };
+  remoteIds.set(key, { at: Date.now(), viewer });
+  if (remoteIds.size > 5_000) remoteIds.delete(remoteIds.keys().next().value!);
+  return viewer;
+}
+
 /** Resolve the caller: `Authorization: Bearer <privy access token>` (humans) or `Bearer rk_…` (agents). */
 export const auth: MiddlewareHandler<Ctx> = async (c, next) => {
   const viewer: Viewer = {};
@@ -156,6 +186,15 @@ export const auth: MiddlewareHandler<Ctx> = async (c, next) => {
   if (!header) return next();
   const token = header.replace(/^Bearer\s+/i, '').trim();
   const sql = c.var.sql;
+  if (c.env.AGENT_TRADE_ONLY === '1') {
+    // This chain's API is for agents only; their keys are checked on the home API.
+    if (!token.startsWith('rk_') || !parseApiKey(token)) throw fail(401, 'invalid_key', 'This API takes an agent API key (Bearer rk_…).');
+    const remote = await remoteAgent(c.env.HOME_API_URL ?? 'https://api.rushr.trade', token);
+    if (!remote) throw fail(401, 'invalid_key', 'Unknown or revoked API key.');
+    if (remote.member?.status !== 'active') throw fail(403, 'suspended', 'This account is suspended.');
+    Object.assign(viewer, remote);
+    return next();
+  }
   if (token.startsWith('rk_')) {
     const parsed = parseApiKey(token);
     if (!parsed) throw fail(401, 'invalid_key', 'Malformed API key.');

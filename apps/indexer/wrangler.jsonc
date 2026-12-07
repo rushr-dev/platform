@@ -105,13 +105,17 @@
       "vars": {
         "CHAIN_ID": "99901",
         "BLOCKSCOUT_API": "",
-        // No v3/v2 pair streaming, lift.fun, QHooks, members or agents on Elysium yet (phase 1 is market data only).
+        // No v3/v2 pair streaming, lift.fun or QHooks on Elysium. /v1 runs in trade-only mode: Elysium quotes,
+        // unsigned builds and token safety for agents, whose keys are checked on the home API (api.rushr.trade);
+        // sign-up, members, social and the trade ledger stay there.
         "LIVE_PAIRS": "0",
         "LIFTFUN_ENABLED": "0",
         "QHOOKS_SYNC": "0",
-        "AGENTS_ENABLED": "0",
+        "AGENTS_ENABLED": "1",
+        "AGENT_TRADE_ONLY": "1",
+        "HOME_API_URL": "https://api.rushr.trade",
         "AGENT_SIGNUP_ENABLED": "0",
-        "AGENT_TRADE_ENABLED": "0",
+        "AGENT_TRADE_ENABLED": "1",
         "LEADERBOARD_ENABLED": "0",
         "MEDIA_UPLOADS_ENABLED": "0"
       }
