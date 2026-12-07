@@ -20,7 +20,7 @@ export type Route = (body: Body, n: number) => unknown;
 
 /** A fake Rushr API: records calls, answers like the live one. `n` counts calls to that route (1-based). */
 export function fakeApi(over: Record<string, Route> = {}) {
-  const calls: { method: string; path: string; body: Body }[] = [];
+  const calls: { method: string; host: string; path: string; body: Body }[] = [];
   const counts: Record<string, number> = {};
   const routes: Record<string, Route> = {
     'GET /transparency': () => ({ treasury: { ethUsd: 2000 } }),
@@ -38,7 +38,7 @@ export function fakeApi(over: Record<string, Route> = {}) {
     if (u.hostname === 'api.dexscreener.com') return new Response(JSON.stringify({ pairs: [{ chainId: 'robinhood', baseToken: { address: '0x0bd7d308f8e1639fab988df18a8011f41eacad73' }, quoteToken: { address: '0x5fc5360d0400a0fd4f2af552add042d716f1d168' }, priceUsd: '2001', liquidity: { usd: 1e6 } }] }));
     const method = init.method ?? 'GET';
     const body = init.body ? JSON.parse(String(init.body)) : undefined;
-    calls.push({ method, path: u.pathname, body });
+    calls.push({ method, host: u.host, path: u.pathname, body });
     const key = `${method} ${u.pathname.replace(/0x[0-9a-f]{40}/i, ':t')}`;
     const h = routes[key];
     if (!h) return new Response(JSON.stringify({ error: { code: 'not_found', message: key } }), { status: 404 });

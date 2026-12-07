@@ -98,7 +98,7 @@ describe('safety and price', () => {
 describe('config', () => {
   it('defaults: $10 per trade, $50 a day, live', () => {
     const c = loadConfig({});
-    expect([c.maxTradeUsd, c.dailyUsd, c.dryRun, c.maxSizeImpactBps, c.maxTotalImpactBps, c.gasReserveWei]).toEqual([10, 50, false, 300, 500, parseEther('0.001')]);
+    expect([c.maxTradeUsd, c.dailyUsd, c.dryRun, c.maxSizeImpactBps, c.maxTotalImpactBps, c.chains.robinhood.gasReserveWei]).toEqual([10, 50, false, 300, 500, parseEther('0.001')]);
   });
   it('reads caps and dry run from env', () => {
     const c = loadConfig({ RUSHR_MAX_TRADE_USD: '5', RUSHR_DAILY_USD: '20', RUSHR_DRY_RUN: '1' });

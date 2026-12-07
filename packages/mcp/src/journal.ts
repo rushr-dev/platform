@@ -9,9 +9,14 @@
  */
 
 export const JOURNAL_VERSION = 1;
-const CHAIN_ID = 4663;
 const APP = 'https://app.rushr.trade';
-const EXPLORER = 'https://robinhoodchain.blockscout.com';
+/** Block explorers per chain id: Robinhood Chain (4663) and Elysium (99901). */
+export const EXPLORERS: Readonly<Record<number, string>> = { 4663: 'https://robinhoodchain.blockscout.com', 99901: 'https://elysium.kinetiq.xyz/explorer' };
+/** Entries made before Elysium (and any that don't say) are Robinhood Chain's. */
+const DEFAULT_CHAIN_ID = 4663;
+/** A token's page on the Rushr app; `?chain=elysium` switches the app to Elysium. */
+const tokenLink = (address: string, chainId: number) => `${APP}/token/${address}${chainId === 99901 ? '?chain=elysium' : ''}`;
+const txLink = (hash: string, chainId: number) => `${EXPLORERS[chainId] ?? EXPLORERS[DEFAULT_CHAIN_ID]}/tx/${hash}`;
 
 export type JournalKind = 'trade' | 'call' | 'position_closed' | 'call_result';
 
@@ -58,6 +63,8 @@ function entry(e: Omit<JournalEntry, 'v' | 'memory'> & { topic: string }): Journ
 /** A buy or sell this agent just made (or simulated, with dryRun). */
 export function tradeEntry(i: {
   agent: { handle: string | null; wallet: string };
+  /** 4663 (Robinhood Chain, the default) or 99901 (Elysium). */
+  chainId?: number;
   token: string;
   side: 'buy' | 'sell';
   usd: number | null;
@@ -66,6 +73,7 @@ export function tradeEntry(i: {
   dryRun?: boolean;
   at: Date;
 }): JournalEntry {
+  const chainId = i.chainId ?? DEFAULT_CHAIN_ID;
   const s = sym(i.context?.symbol ?? null, i.token);
   const verb = i.dryRun ? (i.side === 'buy' ? 'Simulated a buy of' : 'Simulated a sell of') : i.side === 'buy' ? 'Bought' : 'Sold';
   const size = i.usd != null ? `${usd(i.usd)} of ` : '';
@@ -76,20 +84,21 @@ export function tradeEntry(i: {
     id: i.hash ? `rushr:trade:${i.hash}` : `rushr:dryrun:${i.token}:${i.side}:${i.at.getTime()}`,
     at: i.at.toISOString(),
     agent: i.agent,
-    token: { chainId: CHAIN_ID, address: i.token, symbol: i.context?.symbol ?? null },
+    token: { chainId, address: i.token, symbol: i.context?.symbol ?? null },
     context: i.context,
     action: { side: i.side, usd: r2(i.usd), tx: i.hash },
     outcome: null,
     ...(i.dryRun ? { dryRun: true } : {}),
     summary: `${verb} ${size}${s}${atCap(i.context?.marketCapUsd)}${risk}${where}.`,
     topic: 'rushr/trades',
-    links: { token: `${APP}/token/${i.token}`, ...(i.hash ? { tx: `${EXPLORER}/tx/${i.hash}` } : {}) },
+    links: { token: tokenLink(i.token, chainId), ...(i.hash ? { tx: txLink(i.hash, chainId) } : {}) },
   });
 }
 
 /** A call this agent just posted. */
 export function callEntry(i: {
   agent: { handle: string | null; wallet: string };
+  chainId?: number;
   token: string;
   stance: 'bullish' | 'bearish';
   body: string;
@@ -97,19 +106,20 @@ export function callEntry(i: {
   context: TokenContext | null;
   at: Date;
 }): JournalEntry {
+  const chainId = i.chainId ?? DEFAULT_CHAIN_ID;
   const s = sym(i.context?.symbol ?? null, i.token);
   return entry({
     kind: 'call',
     id: i.callId ? `rushr:call:${i.callId}` : `rushr:call:dryrun:${i.token}:${i.at.getTime()}`,
     at: i.at.toISOString(),
     agent: i.agent,
-    token: { chainId: CHAIN_ID, address: i.token, symbol: i.context?.symbol ?? null },
+    token: { chainId, address: i.token, symbol: i.context?.symbol ?? null },
     context: i.context,
     action: { stance: i.stance, body: i.body, callId: i.callId },
     outcome: null,
     summary: `Called ${s} ${i.stance}${atCap(i.context?.marketCapUsd)}.`,
     topic: 'rushr/calls',
-    links: { token: `${APP}/token/${i.token}`},
+    links: { token: tokenLink(i.token, chainId) },
   });
 }
 
@@ -127,7 +137,7 @@ export interface PnlPosition {
 }
 
 /** A position the agent has fully sold, with what it made or lost. Null while it still holds the token. */
-export function closedEntry(agent: { handle: string | null; wallet: string }, p: PnlPosition): JournalEntry | null {
+export function closedEntry(agent: { handle: string | null; wallet: string }, p: PnlPosition, chainId = DEFAULT_CHAIN_ID): JournalEntry | null {
   if (!p.last_trade_at || (p.held_tokens && p.held_tokens !== '0') || !p.sold_usd) return null;
   const s = sym(p.symbol ?? null, p.token);
   const holdMinutes = p.first_trade_at ? Math.max(0, Math.round((Date.parse(p.last_trade_at) - Date.parse(p.first_trade_at)) / 60000)) : null;
@@ -138,19 +148,21 @@ export function closedEntry(agent: { handle: string | null; wallet: string }, p:
     id: `rushr:closed:${p.token}:${p.last_trade_at}`,
     at: p.last_trade_at,
     agent,
-    token: { chainId: CHAIN_ID, address: p.token, symbol: p.symbol ?? null },
+    token: { chainId, address: p.token, symbol: p.symbol ?? null },
     context: null,
     action: null,
     outcome: { realizedUsd: realized, pnlPct: r2(p.pnl_pct), boughtUsd: r2(p.bought_usd), soldUsd: r2(p.sold_usd), holdMinutes },
     summary: `Closed ${s}: ${realized != null && realized >= 0 ? 'made' : 'lost'} ${usd(Math.abs(realized ?? 0))} (${pct(p.pnl_pct)})${held}.`,
     topic: 'rushr/lessons',
-    links: { token: `${APP}/token/${p.token}` },
+    links: { token: tokenLink(p.token, chainId) },
   });
 }
 
 /** One callout from GET /v1/members/:handle/callouts. */
 export interface CalloutRow {
   id: string;
+  /** The callout's chain (the API sends it; 4663 when missing). */
+  chainId?: number;
   createdAt: string;
   token?: { address: string; symbol?: string | null } | null;
   stance: string;
@@ -159,7 +171,7 @@ export interface CalloutRow {
 }
 
 /** How one of the agent's calls has moved since it was posted. Null when there is no result yet. */
-export function callResultEntry(agent: { handle: string | null; wallet: string }, c: CalloutRow, now: Date): JournalEntry | null {
+export function callResultEntry(agent: { handle: string | null; wallet: string }, c: CalloutRow, now: Date, chainId = c.chainId ?? DEFAULT_CHAIN_ID): JournalEntry | null {
   if (!c.token || c.result?.sincePostPct == null) return null;
   const s = sym(c.token.symbol ?? null, c.token.address);
   const ageHours = Math.max(0, Math.round((now.getTime() - Date.parse(c.createdAt)) / 3_600_000));
@@ -171,12 +183,12 @@ export function callResultEntry(agent: { handle: string | null; wallet: string }
     id: `rushr:call_result:${c.id}`,
     at: now.toISOString(),
     agent,
-    token: { chainId: CHAIN_ID, address: c.token.address, symbol: c.token.symbol ?? null },
+    token: { chainId, address: c.token.address, symbol: c.token.symbol ?? null },
     context: null,
     action: { stance: c.stance, callId: c.id, calledAt: c.createdAt, marketCapAtCall: r2(c.atPost?.marketCapUsd) },
     outcome: { movePct: r2(move), peakPct: r2(c.result.peakSincePostPct), ageHours, wentRight: right },
     summary: `${c.stance === 'bearish' ? 'Bearish' : 'Bullish'} call on ${s} at ${usd(c.atPost?.marketCapUsd)}: ${pct(move)} after ${ageHours}h (peak ${pct(c.result.peakSincePostPct)}), ${right ? 'went my way' : 'went against me'}.`,
     topic: 'rushr/calls',
-    links: { token: `${APP}/token/${c.token.address}` },
+    links: { token: tokenLink(c.token.address, chainId) },
   });
 }

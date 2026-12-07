@@ -2,8 +2,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { decodeFunctionData, erc20Abi, parseAbi, parseEther, type Address, type Hex } from 'viem';
 import { permit2Abi, ponsCurveAbi } from '@rushr/trade/abis';
-import { TRADE_ADDRESSES } from '@rushr/trade/addresses';
-import { RUSHR_TREASURY } from '@rushr/trade/config';
+import { tradeChainOf } from '@rushr/trade/addresses';
+import { TREASURIES } from '@rushr/trade/config';
 
 /**
  * The checks every trade passes before anything is signed. Ported from Talos
@@ -101,24 +101,55 @@ export const isCurve = (q: Pick<Quote, 'pool'>) => q.pool.venue === 'pons-curve'
 /** A two-trade build for a curve priced in another token (also `pons-curve` in its quote). */
 export const isPairCurve = (b: Pick<Built, 'route'>) => b.route?.kind === 'pair-curve';
 
-/** The one contract a build may send to: the Universal Router Rushr builds for (from @rushr/trade). */
-export const ROUTERS: ReadonlySet<string> = new Set([TRADE_ADDRESSES.universalRouter.toLowerCase()]);
-export const PERMIT2 = TRADE_ADDRESSES.permit2.toLowerCase();
-export const CHAIN_ID = TRADE_ADDRESSES.chainId;
+/** Robinhood Chain, the chain a build is checked against when the caller names none. */
+export const DEFAULT_CHAIN_ID = 4663;
+
+/**
+ * The contracts a build on `chainId` may touch, all from @rushr/trade's per-chain table (TRADE_CHAINS), never from
+ * the build itself: the one Universal Router Rushr builds for on that chain, its Permit2, and its fee treasury.
+ * A router from another chain is not on this chain's list, so a build mixing chains is refused. Throws (as a
+ * refusal) for a chain Rushr doesn't trade on.
+ */
+export function chainContracts(chainId: number): { chainId: number; routers: ReadonlySet<string>; permit2: string; treasury: string } {
+  let tc;
+  try {
+    tc = tradeChainOf(chainId);
+  } catch {
+    throw new GuardError('refused_unsafe_build', `refusing to sign: Rushr doesn't trade on chain ${chainId}`, { problems: [`chain ${chainId}`] });
+  }
+  const treasury = TREASURIES[chainId]?.current;
+  if (!treasury) throw new GuardError('refused_unsafe_build', `refusing to sign: no Rushr treasury known on chain ${chainId}`, { problems: [`chain ${chainId}`] });
+  return { chainId, routers: new Set([tc.universalRouter.toLowerCase()]), permit2: tc.permit2.toLowerCase(), treasury: treasury.toLowerCase() };
+}
+
+/** Robinhood Chain's, kept for importers from before Elysium. */
+const RH = chainContracts(DEFAULT_CHAIN_ID);
+export const ROUTERS: ReadonlySet<string> = RH.routers;
+export const PERMIT2 = RH.permit2;
+export const CHAIN_ID = DEFAULT_CHAIN_ID;
 const SELECTOR_ERC20_APPROVE = '0x095ea7b3';
 const SELECTOR_PERMIT2_APPROVE = '0x87517c45';
 /** Rushr's platform fee, 1% (30% of it comes back as cashback). A build asking for more is refused. */
 export const MAX_FEE_BPS = 100;
 
+/** Options every vet takes. `chainId` is the chain the trade was asked for (default Robinhood Chain, 4663). */
+export interface VetOpts {
+  requireSimulation?: boolean;
+  trader?: Address;
+  curveOnChain?: Address | null;
+  chainId?: number;
+}
+
 /** Refuses a build that doesn't look like what llms.txt describes. Throws GuardError `refused_unsafe_build`. */
-export function vetBuild(b: Built, side: 'buy' | 'sell', token: Address, amountIn: bigint, opts: { requireSimulation?: boolean; trader?: Address; curveOnChain?: Address | null } = {}): void {
-  if (isPairCurve(b)) return vetPairCurveBuild(b, side, token, amountIn, { trader: opts.trader, curveOnChain: opts.curveOnChain, requireSimulation: opts.requireSimulation });
+export function vetBuild(b: Built, side: 'buy' | 'sell', token: Address, amountIn: bigint, opts: VetOpts = {}): void {
+  if (isPairCurve(b)) return vetPairCurveBuild(b, side, token, amountIn, opts);
   if (!b.tx) throw new GuardError('refused_unsafe_build', 'refusing to sign: the build has no transaction', { problems: ['tx is null'] });
-  if (isCurve(b.quote)) return vetCurveBuild(b, side, token, amountIn, { trader: opts.trader, curveOnChain: opts.curveOnChain, requireSimulation: opts.requireSimulation });
+  if (isCurve(b.quote)) return vetCurveBuild(b, side, token, amountIn, opts);
+  const c = chainContracts(opts.chainId ?? DEFAULT_CHAIN_ID);
   const problems: string[] = [];
   if (b.followUp) problems.push('a Uniswap build asked for a follow-up transaction');
-  if (b.tx.chainId !== CHAIN_ID) problems.push(`chainId ${b.tx.chainId}`);
-  if (!ROUTERS.has(b.tx.to.toLowerCase())) problems.push(`unexpected tx.to ${b.tx.to}`);
+  if (b.tx.chainId !== c.chainId) problems.push(`chainId ${b.tx.chainId}, expected ${c.chainId}`);
+  if (!c.routers.has(b.tx.to.toLowerCase())) problems.push(`unexpected tx.to ${b.tx.to} (not chain ${c.chainId}'s Universal Router)`);
   if (side === 'buy' && BigInt(b.tx.value) !== amountIn) problems.push(`tx.value ${b.tx.value} != amountIn ${amountIn}`);
   if (side === 'sell' && BigInt(b.tx.value) !== 0n) problems.push(`sell with value ${b.tx.value}`);
   if (BigInt(b.quote.amountIn) !== amountIn) problems.push('quote.amountIn differs from the request');
@@ -128,7 +159,7 @@ export function vetBuild(b: Built, side: 'buy' | 'sell', token: Address, amountI
     const to = a.tx.to.toLowerCase();
     const sel = a.tx.data.slice(0, 10).toLowerCase();
     const okErc20 = a.kind === 'erc20' && to === token.toLowerCase() && sel === SELECTOR_ERC20_APPROVE;
-    const okPermit2 = a.kind === 'permit2' && to === PERMIT2 && sel === SELECTOR_PERMIT2_APPROVE;
+    const okPermit2 = a.kind === 'permit2' && to === c.permit2 && sel === SELECTOR_PERMIT2_APPROVE;
     if (!okErc20 && !okPermit2) problems.push(`unexpected approval ${a.kind} to ${a.tx.to} (${sel})`);
     if (BigInt(a.tx.value) !== 0n) problems.push('approval with value');
   }
@@ -235,19 +266,20 @@ export function checkSafety(s: Safety): void {
 
 // ------------------------------------------------------------------ PONS bonding curves
 
-/** Rushr's fee treasury (a Safe, from @rushr/trade). Curve fees go here and nowhere else. */
-export const TREASURY = RUSHR_TREASURY.toLowerCase();
+/** Rushr's fee treasury on Robinhood Chain (a Safe, from @rushr/trade). Curve fees go here and nowhere else. */
+export const TREASURY = RH.treasury;
 /** An overdue fee (`fee_unpaid`) is paid automatically only up to this much. */
 export const MAX_AUTO_FEE_WEI = parseEther('0.005');
 
 const sameAddr = (a: string | null | undefined, b: string | null | undefined) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
 
-/** A fee transfer: chain 4663, plain ETH (no calldata) to the treasury Safe exactly, of exactly `value`. */
-function feeTxProblems(tx: UnsignedTx | null | undefined, value: bigint, label: string): string[] {
+/** A fee transfer: the chain's native token (no calldata) to that chain's treasury exactly, of exactly `value`. */
+function feeTxProblems(tx: UnsignedTx | null | undefined, value: bigint, label: string, chainId = DEFAULT_CHAIN_ID): string[] {
   if (!tx) return [`${label}: missing tx`];
+  const c = chainContracts(chainId);
   const p: string[] = [];
-  if (tx.chainId !== undefined && tx.chainId !== CHAIN_ID) p.push(`${label}: chainId ${tx.chainId}`);
-  if (!sameAddr(tx.to, TREASURY)) p.push(`${label}: sends to ${tx.to}, not the treasury ${RUSHR_TREASURY}`);
+  if (tx.chainId !== undefined && tx.chainId !== c.chainId) p.push(`${label}: chainId ${tx.chainId}`);
+  if (!sameAddr(tx.to, c.treasury)) p.push(`${label}: sends to ${tx.to}, not the treasury ${c.treasury}`);
   if (tx.data && tx.data !== '0x') p.push(`${label}: has calldata`);
   if (BigInt(tx.value) !== value) p.push(`${label}: value ${tx.value} != ${value}`);
   return p;
@@ -265,12 +297,15 @@ function feeTxProblems(tx: UnsignedTx | null | undefined, value: bigint, label: 
  *   trade's ETH side;
  * - the simulation succeeded.
  */
-export function vetCurveBuild(b: Built, side: 'buy' | 'sell', token: Address, amountIn: bigint, opts: { trader?: Address; curveOnChain?: Address | null; requireSimulation?: boolean } = {}): void {
+export function vetCurveBuild(b: Built, side: 'buy' | 'sell', token: Address, amountIn: bigint, opts: VetOpts = {}): void {
   if (!b.tx) throw new GuardError('refused_unsafe_build', 'refusing to sign: the curve build has no transaction', { problems: ['tx is null'] });
+  const chainId = opts.chainId ?? DEFAULT_CHAIN_ID;
   const problems: string[] = [];
+  // PONS curves exist on Robinhood Chain only (Elysium has no PONS factory in @rushr/trade).
+  if (chainId !== DEFAULT_CHAIN_ID) problems.push(`PONS curve trades are Robinhood Chain only, not chain ${chainId}`);
   const curve = (b.quote.pool.curve ?? b.quote.pool.id ?? '').toLowerCase();
   if (!/^0x[0-9a-f]{40}$/.test(curve)) problems.push('quote names no curve address');
-  if (b.tx.chainId !== CHAIN_ID) problems.push(`chainId ${b.tx.chainId}`);
+  if (b.tx.chainId !== chainId) problems.push(`chainId ${b.tx.chainId}`);
   if (!sameAddr(b.tx.to, curve)) problems.push(`tx.to ${b.tx.to} is not the quoted curve ${curve}`);
   if (!opts.curveOnChain) problems.push("couldn't confirm the token's PONS curve on-chain");
   else if (!sameAddr(curve, opts.curveOnChain)) problems.push(`quoted curve ${curve} is not the token's PONS curve ${opts.curveOnChain}`);
@@ -306,7 +341,7 @@ export function vetCurveBuild(b: Built, side: 'buy' | 'sell', token: Address, am
     const fee = BigInt(f.amount);
     if (f.kind !== 'rushr_fee' || f.after !== 'tx') problems.push(`follow-up is ${f.kind}/${f.after}`);
     if (fee !== BigInt(b.quote.fee.feeAmount)) problems.push(`follow-up fee ${fee} != quoted fee ${b.quote.fee.feeAmount}`);
-    problems.push(...feeTxProblems(f.tx, fee, 'follow-up'));
+    problems.push(...feeTxProblems(f.tx, fee, 'follow-up', chainId));
     // ETH side: what goes into a buy, or the gross ETH a sell pays out (net + fee).
     const ethSide = side === 'buy' ? amountIn : BigInt(b.quote.amountOut) + fee;
     if (fee * 10_000n > ethSide * BigInt(MAX_FEE_BPS)) problems.push(`follow-up fee ${fee} is above ${MAX_FEE_BPS} bps of ${ethSide}`);
@@ -335,8 +370,11 @@ const universalRouterAbi = parseAbi(['function execute(bytes commands, bytes[] i
  * - the fee is at most MAX_FEE_BPS (1%) and the simulation succeeded.
  * The swap's commands (route, fee, recipient) aren't decoded here: the simulation checks what arrives.
  */
-export function vetPairCurveBuild(b: Built, side: 'buy' | 'sell', token: Address, amountIn: bigint, opts: { trader?: Address; curveOnChain?: Address | null; requireSimulation?: boolean } = {}): void {
+export function vetPairCurveBuild(b: Built, side: 'buy' | 'sell', token: Address, amountIn: bigint, opts: VetOpts = {}): void {
+  const chainId = opts.chainId ?? DEFAULT_CHAIN_ID;
+  const c = chainContracts(chainId);
   const problems: string[] = [];
+  if (chainId !== DEFAULT_CHAIN_ID) problems.push(`pair-curve trades are Robinhood Chain only, not chain ${chainId}`);
   const r = b.route;
   const steps = b.steps ?? [];
   const fail = () => {
@@ -385,12 +423,12 @@ export function vetPairCurveBuild(b: Built, side: 'buy' | 'sell', token: Address
       problems.push(`${label}: missing tx`);
       continue;
     }
-    if (s.tx.chainId !== undefined && s.tx.chainId !== CHAIN_ID) problems.push(`${label}: chainId ${s.tx.chainId}`);
-    if (s.kind === 'approve') problems.push(...pairApprovalProblems(s.tx, side, token, pair, curve, label));
+    if (s.tx.chainId !== undefined && s.tx.chainId !== chainId) problems.push(`${label}: chainId ${s.tx.chainId}`);
+    if (s.kind === 'approve') problems.push(...pairApprovalProblems(s.tx, side, token, pair, curve, label, c));
   }
 
   if (swap?.tx) {
-    if (!ROUTERS.has(swap.tx.to.toLowerCase())) problems.push(`swap step: sends to ${swap.tx.to}, not the Universal Router`);
+    if (!c.routers.has(swap.tx.to.toLowerCase())) problems.push(`swap step: sends to ${swap.tx.to}, not the Universal Router`);
     const want = side === 'buy' ? amountIn : 0n;
     if (BigInt(swap.tx.value) !== want) problems.push(`swap step: value ${swap.tx.value} != ${want}`);
     try {
@@ -427,14 +465,15 @@ export function vetPairCurveBuild(b: Built, side: 'buy' | 'sell', token: Address
 }
 
 /** An approval step of a pair build: one of the four approvals llms.txt lists, with no ETH. */
-function pairApprovalProblems(tx: UnsignedTx, side: 'buy' | 'sell', token: Address, pair: string, curve: string, label: string): string[] {
+function pairApprovalProblems(tx: UnsignedTx, side: 'buy' | 'sell', token: Address, pair: string, curve: string, label: string, c: ReturnType<typeof chainContracts>): string[] {
+  const PERMIT2 = c.permit2;
   if (BigInt(tx.value) !== 0n) return [`${label}: approval with value`];
   const to = tx.to.toLowerCase();
   try {
     if (to === PERMIT2) {
       const d = decodeFunctionData({ abi: permit2Abi, data: tx.data });
       const [t, spender] = d.args as readonly [Address, Address, bigint, number];
-      if (side === 'sell' && d.functionName === 'approve' && sameAddr(t, pair) && ROUTERS.has(spender.toLowerCase())) return [];
+      if (side === 'sell' && d.functionName === 'approve' && sameAddr(t, pair) && c.routers.has(spender.toLowerCase())) return [];
       return [`${label}: unexpected Permit2 call ${d.functionName}`];
     }
     const d = decodeFunctionData({ abi: erc20Abi, data: tx.data });
