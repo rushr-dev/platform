@@ -2,18 +2,30 @@
 // data (traders appear only as a count), served from the edge cache for 60s.
 import type { Sql } from 'postgres';
 import { NATIVE_ETH, QUOTES, ROBINHOOD_CHAIN } from '@rushr/core';
-import { BETA_FEE_BPS, BUYBACK_SHARE_BPS, DEFAULT_TRADE_CONFIG, LEGACY_TREASURIES, STANDARD_FEE_BPS } from '@rushr/trade';
+import { BETA_FEE_BPS, BUYBACK_SHARE_BPS, DEFAULT_TRADE_CONFIG, ELYSIUM_TREASURY, LEGACY_TREASURIES, STANDARD_FEE_BPS, TRADE_CHAINS } from '@rushr/trade';
 import { Rpc } from './rpc';
 import { creatorTax } from './creator-tax';
+import { nativeUsdPrices } from './cashback';
 
 export const TRANSPARENCY_CACHE_S = 60;
 const CHAIN_ID = 4663;
+/** Elysium (native HYPE, stable USDC): its trades are in the home ledger with this chain id, raw amounts only. */
+export const ELYSIUM_CHAIN_ID = 99901;
+const ELYSIUM = TRADE_CHAINS[ELYSIUM_CHAIN_ID]!;
+const ELYSIUM_USDC = ELYSIUM.usdg.toLowerCase();
+
+type FeeToken = { symbol: TokenTotal['token']; address: string; decimals: number };
 
 /** Fee tokens we can be paid in: native ETH (Universal Router and PONS curve trades) and USDG. */
-const FEE_TOKENS = [
+const FEE_TOKENS: readonly FeeToken[] = [
   { symbol: 'ETH', address: NATIVE_ETH.toLowerCase(), decimals: 18 },
   { symbol: 'USDG', address: QUOTES.USDG, decimals: 6 },
-] as const;
+];
+/** Elysium's: native HYPE (fee token 0x0) and USDC. */
+const ELYSIUM_FEE_TOKENS: readonly FeeToken[] = [
+  { symbol: 'HYPE', address: NATIVE_ETH.toLowerCase(), decimals: 18 },
+  { symbol: 'USDC', address: ELYSIUM_USDC, decimals: 6 },
+];
 
 /**
  * One $RUSHR buyback (filled from the $RUSHR launch on; empty until then). Amounts are decimal strings in
@@ -54,7 +66,8 @@ export const PLATFORM_BUYBACKS: Buyback[] = [
 ];
 
 export interface TokenTotal {
-  token: 'ETH' | 'USDG';
+  /** ETH / USDG on Robinhood Chain, HYPE / USDC on Elysium. */
+  token: 'ETH' | 'USDG' | 'HYPE' | 'USDC';
   address: string;
   /** Sum of fee_amount in the token's smallest unit. */
   raw: string;
@@ -95,8 +108,8 @@ export function formatUnits(raw: string | bigint, decimals: number): string {
 
 const round2 = (x: number) => Math.round(x * 100) / 100;
 
-function byToken(rows: FeeRow[]): TokenTotal[] {
-  return FEE_TOKENS.map((t) => {
+function byToken(rows: FeeRow[], tokens: readonly FeeToken[]): TokenTotal[] {
+  return tokens.map((t) => {
     const mine = rows.filter((r) => (r.fee_token ?? '').toLowerCase() === t.address);
     const raw = mine.reduce((s, r) => s + BigInt(r.raw), 0n);
     return { token: t.symbol, address: t.address, raw: raw.toString(), amount: formatUnits(raw, t.decimals), usd: round2(mine.reduce((s, r) => s + r.usd, 0)) };
@@ -104,19 +117,52 @@ function byToken(rows: FeeRow[]): TokenTotal[] {
 }
 
 /** Group ledger sums into the response shape (pure; exported for tests). */
-export function feeTotals(rows: FeeRow[], counts: { trades: number; traders: number; volumeUsd?: number }): FeeTotals {
+export function feeTotals(
+  rows: FeeRow[],
+  counts: { trades: number; traders: number; volumeUsd?: number },
+  tokens: readonly FeeToken[] = FEE_TOKENS,
+): FeeTotals {
   const route = (k: 'curve' | 'uniswap') => {
     const mine = rows.filter((r) => r.route === k);
-    return { trades: mine.reduce((s, r) => s + r.trades, 0), usd: round2(mine.reduce((s, r) => s + r.usd, 0)), byToken: byToken(mine) };
+    return { trades: mine.reduce((s, r) => s + r.trades, 0), usd: round2(mine.reduce((s, r) => s + r.usd, 0)), byToken: byToken(mine, tokens) };
   };
-  return { ...counts, volumeUsd: round2(counts.volumeUsd ?? 0), usd: round2(rows.reduce((s, r) => s + r.usd, 0)), byToken: byToken(rows), byRoute: { curve: route('curve'), uniswap: route('uniswap') } };
+  return { ...counts, volumeUsd: round2(counts.volumeUsd ?? 0), usd: round2(rows.reduce((s, r) => s + r.usd, 0)), byToken: byToken(rows, tokens), byRoute: { curve: route('curve'), uniswap: route('uniswap') } };
 }
 
 /**
- * Confirmed ledger rows, optionally within [from, to). USD: USDG fees at face value; ETH fees at the ETH
- * price of the trade's own indexed swap (usd / ETH amount), else the current ETH price.
+ * USD of a raw Elysium amount (pure; exported for tests): USDC at face value (6 decimals), HYPE and WHYPE (18) at
+ * `hypeUsd`. null when HYPE's price is unknown, so a caller can tell "unpriced" from zero.
  */
-async function ledgerTotals(sql: Sql, ethNow: number | null, range?: { from: Date; to: Date }): Promise<FeeTotals> {
+export function elysiumUsd(raw: string | bigint, token: string, hypeUsd: number | null): number | null {
+  const v = Number(BigInt(raw));
+  if (token.toLowerCase() === ELYSIUM_USDC) return v / 1e6;
+  return hypeUsd == null ? null : (v / 1e18) * hypeUsd;
+}
+
+/** Ledger sums without USD (Elysium: the home DB has no Elysium swaps to price from). */
+export type RawFeeRow = Omit<FeeRow, 'usd'>;
+/** One quote asset's traded notional: 'ETH' = the chain's native (HYPE), 'USDG' = its stable (USDC). */
+export type RawVolumeRow = { quote_asset: string | null; raw: string };
+
+/**
+ * Elysium totals from ledger sums (pure; exported for tests). Fees and volume both at the current HYPE price, USDC
+ * at face value; HYPE amounts count 0 USD while that price is unknown (`chains.elysium.hypeUsd` is then null).
+ */
+export function elysiumTotals(rows: RawFeeRow[], volume: RawVolumeRow[], counts: { trades: number; traders: number }, hypeUsd: number | null): FeeTotals {
+  const priced: FeeRow[] = rows.map((r) => ({ ...r, usd: elysiumUsd(r.raw, r.fee_token ?? '', hypeUsd) ?? 0 }));
+  const volumeUsd = volume.reduce((s, v) => s + (elysiumUsd(v.raw, v.quote_asset === 'USDG' ? ELYSIUM_USDC : NATIVE_ETH, hypeUsd) ?? 0), 0);
+  return feeTotals(priced, { ...counts, volumeUsd }, ELYSIUM_FEE_TOKENS);
+}
+
+/**
+ * Confirmed ledger rows of a chain, optionally within [from, to). `nativeNow`: that chain's native token in USD now.
+ * Robinhood Chain: USDG fees at face value; ETH fees at the ETH price of the trade's own indexed swap (usd / ETH
+ * amount), else the current ETH price. Elysium: see elysiumLedgerTotals.
+ */
+async function ledgerTotals(sql: Sql, chainId: number, nativeNow: number | null, range?: { from: Date; to: Date }): Promise<FeeTotals> {
+  if (chainId === ELYSIUM_CHAIN_ID) return elysiumLedgerTotals(sql, nativeNow, range);
+  if (chainId !== CHAIN_ID) throw new Error(`no transparency totals for chain ${chainId}`);
+  const ethNow = nativeNow;
   const within = range ? sql`and l.ts >= ${range.from} and l.ts < ${range.to}` : sql``;
   const rows = await sql<FeeRow[]>`
     select lower(l.fee_token) as fee_token,
@@ -144,6 +190,30 @@ async function ledgerTotals(sql: Sql, ethNow: number | null, range?: { from: Dat
 }
 
 /**
+ * Elysium's confirmed ledger rows. The home DB indexes no Elysium swaps, so volume is each trade's own quote notional
+ * from the ledger (buys: what went in; sells: what came out plus the fee), and HYPE is priced at today's HYPE/USD.
+ */
+async function elysiumLedgerTotals(sql: Sql, hypeUsd: number | null, range?: { from: Date; to: Date }): Promise<FeeTotals> {
+  const within = range ? sql`and ts >= ${range.from} and ts < ${range.to}` : sql``;
+  const [rows, volume, [c]] = await Promise.all([
+    sql<RawFeeRow[]>`
+      select lower(fee_token) as fee_token, case when venue like 'pons%' then 'curve' else 'uniswap' end as route,
+        count(*)::int as trades, coalesce(sum(fee_amount), 0)::text as raw
+      from trades_ledger where status = 'confirmed' and chain_id = ${ELYSIUM_CHAIN_ID} and fee_amount is not null ${within}
+      group by 1, 2`,
+    sql<RawVolumeRow[]>`
+      select quote_asset, coalesce(sum(case when side = 'buy' then coalesce(amount_in, 0)
+        else coalesce(amount_out, 0) + coalesce(fee_amount, 0) end), 0)::text as raw
+      from trades_ledger where status = 'confirmed' and chain_id = ${ELYSIUM_CHAIN_ID} ${within}
+      group by 1`,
+    sql<{ trades: number; traders: number }[]>`
+      select count(*)::int as trades, count(distinct trader)::int as traders
+      from trades_ledger where status = 'confirmed' and chain_id = ${ELYSIUM_CHAIN_ID} ${within}`,
+  ]);
+  return elysiumTotals(rows, volume, c ?? { trades: 0, traders: 0 }, hypeUsd);
+}
+
+/**
  * Treasury balances, one batched call per source: the chain's public RPC first (free), then our Alchemy
  * URL (skipped while paused). The public RPC rate-limits Cloudflare's shared egress, so it often fails
  * from a Worker. The last good reading is kept in indexer_state ('treasury_balances') and served with its
@@ -161,6 +231,10 @@ type Balances = {
   accounts?: { address: string; role: 'current' | 'legacy'; ETH: Amt; USDG: Amt }[];
 };
 let balanceMemo: { at: number; value: Balances } | null = null;
+
+/** Elysium's treasury (one temporary EOA, ELYSIUM_TREASURY): native HYPE and USDC. */
+export type ElysiumBalances = { HYPE: Amt; USDC: Amt; at: string };
+let elysiumBalanceMemo: { at: number; value: ElysiumBalances } | null = null;
 
 const amt = (v: bigint, d: number): Amt => ({ raw: v.toString(), amount: formatUnits(v, d) });
 
@@ -184,54 +258,136 @@ export async function readBalances(rpcUrl: string, treasury: string): Promise<Ba
   };
 }
 
-async function treasuryBalances(sql: Sql, sources: string[], treasury: string): Promise<Balances | null> {
-  if (balanceMemo && Date.now() - balanceMemo.at < TRANSPARENCY_CACHE_S * 1000) return balanceMemo.value;
+export async function readElysiumBalances(rpcUrl: string, treasury: string = ELYSIUM_TREASURY): Promise<ElysiumBalances> {
+  const [native, usdc] = await new Rpc(rpcUrl).batch<string>([
+    { method: 'eth_getBalance', params: [treasury, 'latest'] },
+    { method: 'eth_call', params: [{ to: ELYSIUM.usdg, data: `0x70a08231${treasury.slice(2).toLowerCase().padStart(64, '0')}` }, 'latest'] },
+  ]);
+  if (native == null || usdc == null) throw new Error('balance call failed');
+  return { HYPE: amt(BigInt(native), 18), USDC: amt(BigInt(usdc === '0x' ? 0 : usdc), 6), at: new Date().toISOString() };
+}
+
+/**
+ * A treasury reading, memoized per isolate for the cache window; each good one is also kept in indexer_state under
+ * `key` and served from there when every source fails.
+ */
+async function cachedBalances<T>(
+  sql: Sql, key: string, memo: { get: () => { at: number; value: T } | null; set: (v: { at: number; value: T }) => void },
+  sources: string[], read: (url: string) => Promise<T>,
+): Promise<T | null> {
+  const m = memo.get();
+  if (m && Date.now() - m.at < TRANSPARENCY_CACHE_S * 1000) return m.value;
   for (const url of sources) {
     try {
-      const value = await readBalances(url, treasury);
-      balanceMemo = { at: Date.now(), value };
-      await sql`insert into indexer_state (key, value) values ('treasury_balances', ${sql.json(value as never)})
+      const value = await read(url);
+      memo.set({ at: Date.now(), value });
+      await sql`insert into indexer_state (key, value) values (${key}, ${sql.json(value as never)})
         on conflict (key) do update set value = excluded.value, updated_at = now()`.catch(() => undefined);
       return value;
     } catch (err) {
-      console.error('treasury balance failed', new URL(url).host, String(err).slice(0, 200));
+      console.error(`${key} failed`, new URL(url).host, String(err).slice(0, 200));
     }
   }
-  const [last] = await sql<{ value: Balances }[]>`select value from indexer_state where key = 'treasury_balances'`.catch(() => []);
-  return last?.value ?? balanceMemo?.value ?? null;
+  const [last] = await sql<{ value: T }[]>`select value from indexer_state where key = ${key}`.catch(() => []);
+  return last?.value ?? memo.get()?.value ?? null;
+}
+
+async function treasuryBalances(sql: Sql, sources: string[], treasury: string): Promise<Balances | null> {
+  return cachedBalances(sql, 'treasury_balances', { get: () => balanceMemo, set: (v) => (balanceMemo = v) }, sources, (url) => readBalances(url, treasury));
+}
+
+/** Elysium's treasury through ELYSIUM_RPC_URL; the last good reading is kept as 'treasury_balances_elysium'. */
+async function elysiumTreasuryBalances(sql: Sql, sources: string[]): Promise<ElysiumBalances | null> {
+  return cachedBalances(sql, 'treasury_balances_elysium', { get: () => elysiumBalanceMemo, set: (v) => (elysiumBalanceMemo = v) }, sources, (url) => readElysiumBalances(url));
 }
 
 /**
  * Cashback totals per fee token (raw units): accrued on confirmed trades, paid from the Safe, and in a batch
  * waiting for its signers. No wallets in the output.
  */
-async function cashbackTotals(sql: Sql) {
+async function cashbackTotals(sql: Sql, chainId: number) {
   const rows = await sql<{ fee_token: string; accrued: string; paid: string; pending: string; traders: number }[]>`
-    -- Robinhood Chain only (fee token 0x0 is ETH here; Elysium's HYPE cashback joins the page in its own section).
+    -- One chain: fee token 0x0 is that chain's native token (ETH on Robinhood Chain, HYPE on Elysium).
     with a as (select lower(fee_token) as fee_token, sum(cashback_accrual) as accrued, count(distinct trader)::int as traders
-      from trades_ledger where status = 'confirmed' and cashback_accrual > 0 and chain_id = ${CHAIN_ID} group by 1),
+      from trades_ledger where status = 'confirmed' and cashback_accrual > 0 and chain_id = ${chainId} group by 1),
     p as (select lower(fee_token) as fee_token, coalesce(sum(amount) filter (where status = 'paid'), 0) as paid,
-      coalesce(sum(amount) filter (where status = 'pending'), 0) as pending from cashback_payouts where chain_id = ${CHAIN_ID} group by 1)
+      coalesce(sum(amount) filter (where status = 'pending'), 0) as pending from cashback_payouts where chain_id = ${chainId} group by 1)
     select a.fee_token, a.accrued::text, coalesce(p.paid, 0)::text as paid, coalesce(p.pending, 0)::text as pending, a.traders
     from a left join p using (fee_token)`.catch(() => []);
   return rows.map((r) => ({ feeToken: r.fee_token, accrued: r.accrued, paid: r.paid, pending: r.pending, traders: r.traders }));
 }
 
-/** The whole /transparency body. `rpcUrls`: where to read chain state, in order (see treasuryBalances). */
-export async function transparency(sql: Sql, rpcUrls: string[] = [ROBINHOOD_CHAIN.publicRpc]) {
+type Season = { id: string; name: string; starts_at: Date; ends_at: Date };
+const seasonOf = (season: Season | undefined, totals: FeeTotals | null) => season && totals
+  ? { id: season.id, name: season.name, startsAt: season.starts_at.toISOString(), endsAt: season.ends_at.toISOString(), ...totals }
+  : null;
+
+/** Where Elysium's numbers come from: its RPC (treasury balances) and API (HYPE/USD). */
+export interface ElysiumSources {
+  rpcUrls?: string[];
+  apiUrl?: string;
+}
+
+/**
+ * Elysium's section: fees (HYPE and USDC) from the home ledger's chain 99901 rows, cashback, and its treasury. HYPE in
+ * USD at today's price from the Elysium API.
+ */
+async function elysiumSection(sql: Sql, season: Season | undefined, src: ElysiumSources) {
+  const [prices, balances] = await Promise.all([
+    nativeUsdPrices(sql, { ELYSIUM_API_URL: src.apiUrl }),
+    elysiumTreasuryBalances(sql, src.rpcUrls ?? []),
+  ]);
+  const hypeUsd = prices[ELYSIUM_CHAIN_ID] ?? null;
+  const [allTime, seasonTotals, cashback] = await Promise.all([
+    ledgerTotals(sql, ELYSIUM_CHAIN_ID, hypeUsd),
+    season ? ledgerTotals(sql, ELYSIUM_CHAIN_ID, hypeUsd, { from: season.starts_at, to: season.ends_at }) : null,
+    cashbackTotals(sql, ELYSIUM_CHAIN_ID),
+  ]);
+  const usd = (raw: string, token: string) => {
+    const u = elysiumUsd(raw, token, hypeUsd);
+    return u == null ? null : round2(u);
+  };
+  return {
+    chainId: ELYSIUM_CHAIN_ID,
+    name: 'Elysium',
+    explorer: ELYSIUM.explorer,
+    /** A temporary single-key wallet until a Safe is set up on Elysium; it also pays the weekly HYPE cashback. */
+    treasury: { address: ELYSIUM_TREASURY, explorer: `${ELYSIUM.explorer}/address/${ELYSIUM_TREASURY}`, kind: 'eoa' as const, temporary: true },
+    /** HYPE/USD used for every USD figure here (null: unknown, HYPE amounts then count 0). */
+    hypeUsd,
+    usdMethod: "USDC at face value; HYPE at today's HYPE price (Elysium trades have no indexed swap price in the home ledger)",
+    fees: { allTime, season: seasonOf(season, seasonTotals) },
+    /** Cashback to traders, paid weekly in HYPE (and USDC) from the Elysium treasury; raw units plus USD at today's price. */
+    cashback: {
+      schedule: 'weekly' as const,
+      byToken: cashback.map((c) => ({ ...c, usd: { accrued: usd(c.accrued, c.feeToken), paid: usd(c.paid, c.feeToken), pending: usd(c.pending, c.feeToken) } })),
+    },
+    balances,
+  };
+}
+
+/**
+ * The whole /transparency body. `rpcUrls`: where to read chain state, in order (see treasuryBalances). `elysium`:
+ * where to read Elysium's (its section is null if it can't be built, so the home numbers always serve).
+ */
+export async function transparency(sql: Sql, rpcUrls: string[] = [ROBINHOOD_CHAIN.publicRpc], elysium: ElysiumSources = {}) {
   const treasury = DEFAULT_TRADE_CONFIG.feeRecipient;
   const [[eth], [season], balances] = await Promise.all([
     sql<{ value: { usd: number } }[]>`select value from indexer_state where key = 'eth_usd'`,
-    sql<{ id: string; name: string; starts_at: Date; ends_at: Date }[]>`
+    sql<Season[]>`
       select id, name, starts_at, ends_at from seasons where now() >= starts_at and now() < ends_at order by starts_at desc limit 1`,
     treasuryBalances(sql, rpcUrls, treasury),
   ]);
   const ethNow = eth?.value.usd ?? null;
-  const [allTime, seasonTotals, tax, cashback] = await Promise.all([
-    ledgerTotals(sql, ethNow),
-    season ? ledgerTotals(sql, ethNow, { from: season.starts_at, to: season.ends_at }) : null,
+  const [allTime, seasonTotals, tax, cashback, elysiumChain] = await Promise.all([
+    ledgerTotals(sql, CHAIN_ID, ethNow),
+    season ? ledgerTotals(sql, CHAIN_ID, ethNow, { from: season.starts_at, to: season.ends_at }) : null,
     creatorTax(sql, rpcUrls, ethNow),
-    cashbackTotals(sql),
+    cashbackTotals(sql, CHAIN_ID),
+    elysiumSection(sql, season, elysium).catch((err) => {
+      console.error('transparency: elysium section failed', String(err).slice(0, 200));
+      return null;
+    }),
   ]);
   return {
     treasury: {
@@ -261,13 +417,16 @@ export async function transparency(sql: Sql, rpcUrls: string[] = [ROBINHOOD_CHAI
       source: 'trades_ledger, confirmed trades only',
       usdMethod: "USDG at face value; ETH at the trade's own swap price when indexed, else the current ETH price",
       allTime,
-      season: season && seasonTotals
-        ? { id: season.id, name: season.name, startsAt: season.starts_at.toISOString(), endsAt: season.ends_at.toISOString(), ...seasonTotals }
-        : null,
+      season: seasonOf(season, seasonTotals),
     },
     /** $RUSHR creator tax: earned, claimed and unclaimed by the creator wallet (creator-tax.ts). */
     creatorTax: tax,
     buybacks: PLATFORM_BUYBACKS,
+    /**
+     * Other chains Rushr trades on, each in its own section. The fields above are Robinhood Chain's (unchanged since
+     * before Elysium); a sum across chains is the client's to make.
+     */
+    chains: { elysium: elysiumChain },
     updatedAt: new Date().toISOString(),
   };
 }

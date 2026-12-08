@@ -3,9 +3,19 @@ import Link from 'next/link';
 import { ArrowUpRight } from '@phosphor-icons/react/dist/ssr';
 import { CopyAddress } from '@/components/landing/copy-address';
 import { Footer, Nav } from '@/components/landing/sections';
-import { FEE_RATE_BPS, TREASURY, getTransparency, type Totals } from '@/components/landing/transparency-data';
+import {
+  FEE_RATE_BPS,
+  TREASURY,
+  combinedFeesUsd,
+  getTransparency,
+  type Cashback,
+  type ChainTotals,
+  type ElysiumSection,
+  type Totals,
+} from '@/components/landing/transparency-data';
 import { WRAP } from '@/components/landing/ui';
 import { Pending } from '@/components/landing/whitepaper';
+import { CHAINS } from '@/lib/chain';
 import { EXPLORER, dateUtc, nf, short, usd } from '@/lib/format';
 
 // Live numbers from the API's transparency feed, refreshed at most once a minute.
@@ -31,6 +41,9 @@ const SOURCE = 'https://github.com/rushr-dev/platform';
 const RUSHR_TOKEN = '0xa8ceeeb747fcf136947c35c5de6187ee90d6bfed';
 
 const SOURCE_LABEL: Record<string, string> = { platform_fees: 'Platform fees', creator_tax: '$RUSHR creator tax' };
+
+/** Elysium's fee treasury: a temporary single-key wallet (packages/trade ELYSIUM_TREASURY). Used until the feed answers. */
+const ELYSIUM_TREASURY = '0x447a590b70cd55Cc6B62CEaf79D4c6c09A955E40';
 
 const DEV_WALLET = '0xe5ed29849043380aea7cfe62e97a23e82c55578e';
 const TEAM_WALLET = '0x4fC9e610C270AE08717F43275F0fcaA57AF39E5D';
@@ -199,6 +212,98 @@ function FeeGroup({ title, t }: { title: string; t: Totals & { uniswap: Totals; 
   );
 }
 
+/** Cashback to traders on one chain: what was paid, and what's in the next Sunday payout or still accruing. */
+function CashbackGroup({ title, c, native, stable }: { title: string; c: Cashback; native: string; stable: string }) {
+  const owed = c.accrued.usd != null && c.paid.usd != null ? Math.max(0, c.accrued.usd - c.paid.usd) : null;
+  return (
+    <div>
+      <h3 className="text-[17px] font-semibold tracking-[-0.015em]">{title}</h3>
+      <div className="mt-3 grid grid-cols-2 gap-3 md:grid-cols-4">
+        <Tile label={`${native} paid`} value={eth(c.paid.native)} />
+        <Tile label={`${stable} paid`} value={usdg(c.paid.stable)} />
+        <Tile label="Paid value" value={c.paid.usd == null ? '—' : usd(c.paid.usd)} sub="at today's prices" />
+        <Tile label="Not paid yet" value={owed == null ? '—' : usd(owed)} sub="goes out on a coming Sunday" />
+      </div>
+    </div>
+  );
+}
+
+/** Fee totals for a chain outside the Robinhood Chain layout (Elysium: one route, HYPE / USDC). */
+function ChainFeeGroup({ title, t, native, stable }: { title: string; t: ChainTotals; native: string; stable: string }) {
+  return (
+    <div>
+      <h3 className="text-[17px] font-semibold tracking-[-0.015em]">{title}</h3>
+      <div className="mt-3 grid grid-cols-2 gap-3 md:grid-cols-5 [&>*:last-child]:col-span-2 md:[&>*:last-child]:col-span-1">
+        <Tile label={native} value={eth(t.native)} />
+        <Tile label={stable} value={usdg(t.stable)} />
+        <Tile label="Value" value={t.usd == null ? '—' : usd(t.usd)} sub={`${native} at today's price`} />
+        <Tile label="Trades" value={count(t.trades)} sub={t.volumeUsd == null ? null : `${usd(t.volumeUsd)} traded`} />
+        <Tile label="Traders" value={count(t.traders)} sub="unique wallets" />
+      </div>
+    </div>
+  );
+}
+
+const EMPTY_CHAIN: ChainTotals = { native: null, stable: null, usd: null, volumeUsd: null, trades: null, traders: null };
+const EMPTY_CASHBACK: Cashback = {
+  accrued: { native: null, stable: null, usd: null },
+  paid: { native: null, stable: null, usd: null },
+  pending: { native: null, stable: null, usd: null },
+  traders: null,
+};
+
+function Elysium({ e }: { e: ElysiumSection | null }) {
+  const explorer = e?.explorer ?? CHAINS.elysium.explorer;
+  const treasury = e?.treasury.address ?? ELYSIUM_TREASURY;
+  const b = e?.balances;
+  return (
+    <div className="space-y-10">
+      <div className="rounded-2xl border border-line bg-surface p-5 md:p-8">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="font-mono text-[11px] uppercase tracking-[0.14em] text-muted">Elysium fee treasury</div>
+          <span className="rounded-full border border-dashed border-ink/25 px-2.5 py-0.5 font-mono text-[11px] uppercase tracking-wider text-muted">
+            Elysium · temporary wallet
+          </span>
+        </div>
+        <div className="mt-4 flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+          <code className="break-all font-mono text-[15px] text-ink md:text-lg">{treasury}</code>
+          <div className="flex shrink-0 gap-2">
+            <CopyAddress value={treasury} />
+            <a
+              href={e?.treasury.explorer ?? `${explorer}/address/${treasury}`}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-ink px-3 text-sm font-medium text-bg transition hover:bg-ink/85"
+            >
+              Explorer <ArrowUpRight size={14} weight="bold" />
+            </a>
+          </div>
+        </div>
+        <div className="mt-6 grid grid-cols-2 gap-3 sm:grid-cols-3 [&>*:last-child]:col-span-2 sm:[&>*:last-child]:col-span-1">
+          <Tile label="HYPE balance" value={eth(b?.hype ?? null)} />
+          <Tile label="USDC balance" value={usdg(b?.usdc ?? null)} />
+          <Tile label="Total value" value={b?.usd == null ? '—' : approx(b.usd)!} sub="at today's prices" />
+        </div>
+        <p className="mt-5 text-sm text-muted">
+          A temporary wallet with a single key, not a multisig, until a Safe is set up on Elysium. It receives the platform fee on
+          Elysium trades and pays the weekly HYPE cashback.
+        </p>
+      </div>
+      <ChainFeeGroup title="All-time" t={e?.allTime ?? EMPTY_CHAIN} native="HYPE" stable="USDC" />
+      <ChainFeeGroup title={e?.season.name ?? 'This season'} t={e?.season ?? EMPTY_CHAIN} native="HYPE" stable="USDC" />
+      <CashbackGroup title="Cashback to traders" c={e?.cashback ?? EMPTY_CASHBACK} native="HYPE" stable="USDC" />
+      <p className="text-sm text-muted">
+        Elysium trades pay the same {(FEE_RATE_BPS / 100).toString()}% fee, with 30% of it back as cashback. HYPE is valued at today&apos;s price{e?.hypeUsd != null ? ` (${usd(e.hypeUsd)})` : ''}
+        , USDC at face value. The treasury&apos;s fees in and cashback out can be checked on the{' '}
+        <a href={e?.treasury.explorer ?? `${explorer}/address/${treasury}`} target="_blank" rel="noreferrer" className="text-ink underline underline-offset-2">
+          Elysium explorer
+        </a>
+        .
+      </p>
+    </div>
+  );
+}
+
 const EMPTY: Totals = { eth: null, usdg: null, usd: null, trades: null, traders: null };
 const EMPTY_ROUTES = { ...EMPTY, uniswap: EMPTY, curve: EMPTY };
 
@@ -207,6 +312,7 @@ export default async function TransparencyPage() {
   const treasury = data?.treasury.address ?? TREASURY;
   const rate = (data?.rateBps ?? FEE_RATE_BPS) / 100;
   const buybacks = data?.buybacks ?? [];
+  const combined = combinedFeesUsd(data);
 
   return (
     <div className="theme-paper min-h-dvh">
@@ -219,8 +325,27 @@ export default async function TransparencyPage() {
             <p className="mt-5 max-w-2xl text-lg text-muted md:text-xl">Every fee Rushr earns and every $RUSHR buyback, on-chain and public.</p>
           </header>
 
+          {/* Every chain's fees in one number */}
+          <div className="mt-12 flex flex-col gap-2 rounded-2xl border border-line bg-surface p-5 md:flex-row md:items-end md:justify-between md:p-8">
+            <div>
+              <div className="font-mono text-[11px] uppercase tracking-[0.14em] text-muted">Platform fees collected · all chains</div>
+              <div className="mt-2 font-mono text-3xl font-semibold tabular-nums tracking-tight text-brand-deep md:text-4xl">
+                {combined.total == null ? '—' : usd(combined.total)}
+              </div>
+            </div>
+            <div className="text-sm tabular-nums text-muted md:text-right">
+              <a href="#fees" className="hover:text-ink">
+                Robinhood Chain <span className="font-mono text-ink">{combined.robinhood == null ? '—' : usd(combined.robinhood)}</span>
+              </a>
+              <span aria-hidden> · </span>
+              <a href="#elysium" className="hover:text-ink">
+                Elysium <span className="font-mono text-ink">{combined.elysium == null ? '—' : usd(combined.elysium)}</span>
+              </a>
+            </div>
+          </div>
+
           {/* Treasury */}
-          <div className="mt-12 rounded-2xl border border-line bg-surface p-5 md:p-8">
+          <div className="mt-4 rounded-2xl border border-line bg-surface p-5 md:p-8">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="font-mono text-[11px] uppercase tracking-[0.14em] text-muted">Platform fee treasury</div>
               <span className="rounded-full border border-dashed border-ink/25 px-2.5 py-0.5 font-mono text-[11px] uppercase tracking-wider text-muted">
@@ -259,7 +384,7 @@ export default async function TransparencyPage() {
           <div className="mt-16 space-y-16">
             <Section
               id="fees"
-              title="Fees collected"
+              title="Fees collected · Robinhood Chain"
               aside={
                 <span className="text-sm text-muted">
                   Fee rate <span className="font-mono font-semibold tabular-nums text-brand-deep">{rate}%</span>
@@ -270,7 +395,20 @@ export default async function TransparencyPage() {
               <div className="space-y-10">
                 <FeeGroup title="All-time" t={data?.allTime ?? EMPTY_ROUTES} />
                 <FeeGroup title={data?.season.name ?? 'Season 0'} t={data?.season ?? EMPTY_ROUTES} />
+                <CashbackGroup title="Cashback to traders" c={data?.cashback ?? EMPTY_CASHBACK} native="ETH" stable="USDG" />
               </div>
+            </Section>
+
+            <Section
+              id="elysium"
+              title="Elysium"
+              aside={
+                <span className="text-sm text-muted">
+                  Fee rate <span className="font-mono font-semibold tabular-nums text-brand-deep">{rate}%</span> · trading since 5 Dec 2026
+                </span>
+              }
+            >
+              <Elysium e={data?.elysium ?? null} />
             </Section>
 
             <Section id="where-fees-go" title="Where fees go">
@@ -448,6 +586,11 @@ export default async function TransparencyPage() {
                       ['Dev wallet (claims the creator tax, runs creator-tax buybacks)', DEV_WALLET, `https://robin.etherscan.io/address/${DEV_WALLET}`],
                       ['Team wallet (verified on FOMO)', TEAM_WALLET, `https://robin.etherscan.io/address/${TEAM_WALLET}`],
                       ['Treasury Safe (platform fees, fee buybacks, season rewards)', TREASURY, `https://robin.etherscan.io/address/${TREASURY}`],
+                      [
+                        'Elysium treasury (temporary single-key wallet until an Elysium Safe; Elysium fees, HYPE cashback)',
+                        data?.elysium?.treasury.address ?? ELYSIUM_TREASURY,
+                        `${CHAINS.elysium.explorer}/address/${data?.elysium?.treasury.address ?? ELYSIUM_TREASURY}`,
+                      ],
                       ['Burn address', '0x000000000000000000000000000000000000dEaD', `https://robin.etherscan.io/token/${RUSHR_TOKEN}?a=0x000000000000000000000000000000000000dEaD`],
                     ] as const
                   ).map(([k, addr, href]) => (
