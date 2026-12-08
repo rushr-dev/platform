@@ -361,7 +361,10 @@ api.get('/search', async (c) => {
 /** Treasury, platform fees and (after $RUSHR) buybacks, for the public Transparency page (transparency.ts). */
 api.get('/transparency', async (c) => c.json(
     // Our Alchemy RPC only (the public RPC rate-limits); PUBLIC_RPC_URL stays an override for tests.
-    await transparency(c.var.sql, [...[c.env.PUBLIC_RPC_URL ?? (await chainUrl(c))].filter((u): u is string => !!u)]),
+    await transparency(c.var.sql, [...[c.env.PUBLIC_RPC_URL ?? (await chainUrl(c))].filter((u): u is string => !!u)], {
+      rpcUrls: [c.env.ELYSIUM_RPC_URL].filter((u): u is string => !!u),
+      apiUrl: c.env.ELYSIUM_API_URL,
+    }),
     200, cache(TRANSPARENCY_CACHE_S)));
 
 /** Headline numbers for the landing page. */
