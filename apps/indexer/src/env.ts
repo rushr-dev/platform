@@ -18,6 +18,8 @@ export interface Env {
   ELYSIUM_RPC_URL?: string;
   /** Elysium's API (default https://api-elysium.rushr.trade): HYPE/USD for cashback totals, Elysium token prices for calls. */
   ELYSIUM_API_URL?: string;
+  /** "1": serve POST /leaderboard/aggs (the home board reads this chain's PnL through it). */
+  LEADERBOARD_AGGS_ENABLED?: string;
   /**
    * '1' on a non-home chain's indexer (Elysium): /v1 serves only the agent trade API (quotes, unsigned builds,
    * token safety) for this chain. Members, keys, social and the ledger stay on the home API; agent keys are

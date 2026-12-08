@@ -20,6 +20,7 @@ import { tokenFomo } from './fomo';
 import { OPEN_EVERY_MIN, searchToken, tokenXCalls, xOn } from './xcalls';
 import { readTrending } from './trending';
 import { PNL_RANGES, walletPnlHistory, walletTrades, type PnlRange } from './wallet-history';
+import { AggsError, cachedAggs, parseAggsRequest } from './leaderboard-aggs';
 
 type Ctx = { Bindings: Env; Variables: { sql: Sql } };
 
@@ -356,6 +357,22 @@ api.get('/search', async (c) => {
   const at = new Map(order.map((a, i) => [a, i]));
   cards.sort((x, y) => (at.get(String(x.address)) ?? 99) - (at.get(String(y.address)) ?? 99));
   return c.json({ tokens: cards }, 200, cache(5));
+});
+
+/**
+ * Leaderboard aggregates from this chain's swaps for members the home worker sends (leaderboard-aggs.ts). Lets the
+ * home board include Elysium trades. Off unless LEADERBOARD_AGGS_ENABLED=1.
+ */
+api.post('/leaderboard/aggs', async (c) => {
+  if (c.env.LEADERBOARD_AGGS_ENABLED !== '1') return c.json({ error: 'not found' }, 404);
+  let req;
+  try {
+    req = parseAggsRequest(await c.req.json().catch(() => null));
+  } catch (err) {
+    if (err instanceof AggsError) return c.json({ error: err.message }, 422);
+    throw err;
+  }
+  return c.json({ chainId: activeChain().id, aggs: await cachedAggs(c.var.sql, req) }, 200, { 'cache-control': 'no-store' });
 });
 
 /** Treasury, platform fees and (after $RUSHR) buybacks, for the public Transparency page (transparency.ts). */

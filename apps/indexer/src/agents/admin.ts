@@ -195,4 +195,4 @@ adminV1.post('/seasons', async (c) => {
   return c.json({ season: { id, name, startsAt, endsAt } }, 200, NO_STORE);
 });
 
-adminV1.post('/seasons/:id/freeze', async (c) => c.json(await freezeSeason(c.var.sql, c.req.param('id')), 200, NO_STORE));
+adminV1.post('/seasons/:id/freeze', async (c) => c.json(await freezeSeason(c.var.sql, c.req.param('id'), c.env), 200, NO_STORE));

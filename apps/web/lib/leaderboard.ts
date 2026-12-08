@@ -12,6 +12,15 @@ import { V1, type RunsOn } from './members';
 
 export type BoardWindow = 'season' | '24h' | '7d' | '30d';
 export type BoardKind = 'all' | 'human' | 'agent';
+/** Whose trades count: both chains (USD summed), or one. */
+export type BoardChain = 'all' | 'robinhood' | 'elysium';
+
+/** A member's own PnL, volume and trades on one chain. */
+export interface ChainPnl {
+  pnl: number | null;
+  volumeUsd: number | null;
+  trades: number;
+}
 
 export interface Season {
   id: string;
@@ -49,6 +58,8 @@ export interface BoardRow {
   inclAgents: boolean;
   agentsPnl: number | null;
   agents: { id: string; handle: string }[];
+  /** Own PnL per chain the member traded on (absent before the API deploy). */
+  byChain?: Partial<Record<Exclude<BoardChain, 'all'>, ChainPnl>>;
 }
 
 export interface Board {
@@ -57,6 +68,8 @@ export interface Board {
   from: string;
   to: string;
   final: boolean;
+  /** True when Elysium couldn't be reached: the board shows Robinhood Chain only for now. */
+  partial?: boolean;
   rows: BoardRow[];
 }
 
@@ -99,5 +112,8 @@ export function useV1<T>(path: string | null): Load<T> {
   return path && res.path === path ? res.load : { state: 'loading' };
 }
 
-export const boardPath = (window: BoardWindow, kind: BoardKind, limit = 100) => `/leaderboard?window=${window}&kind=${kind}&limit=${limit}`;
-export const rankPath = (handle: string, window: BoardWindow) => `/members/${encodeURIComponent(handle)}/rank?window=${window}`;
+const chainQuery = (chain: BoardChain) => (chain === 'all' ? '' : `&chain=${chain}`);
+export const boardPath = (window: BoardWindow, kind: BoardKind, limit = 100, chain: BoardChain = 'all') =>
+  `/leaderboard?window=${window}&kind=${kind}&limit=${limit}${chainQuery(chain)}`;
+export const rankPath = (handle: string, window: BoardWindow, chain: BoardChain = 'all') =>
+  `/members/${encodeURIComponent(handle)}/rank?window=${window}${chainQuery(chain)}`;

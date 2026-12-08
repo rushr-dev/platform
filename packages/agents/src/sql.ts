@@ -15,33 +15,63 @@ export interface SwapRules {
 
 export const DEFAULT_SWAP_RULES: SwapRules = { maxFunderFanout: 50 };
 
-export async function leaderboardInputs(sql: Sql, window: { from: Date; to: Date }, rules: SwapRules = DEFAULT_SWAP_RULES): Promise<LeaderboardInputs> {
-  const { from, to } = window;
-  const memberRows = await sql<{ id: string; kind: 'human' | 'agent'; handle: string; wallet: string; owner_id: string | null; first_funder: string | null }[]>`
-    select m.id, m.kind, m.handle, m.wallet, m.owner_id,
+/**
+ * A member as the swap aggregation needs it. Members live in the home database, so for another chain's
+ * database (Elysium) the home worker sends these over HTTP and `tokenAggs` runs there unchanged.
+ */
+export interface AggMember {
+  id: string;
+  wallet: string;
+  ownerId: string | null;
+  ownerChangedAt: string | null;
+}
+
+/** Home only: ranked members, and the same members in the shape `tokenAggs` takes. */
+export async function leaderboardMembers(sql: Sql, rules: SwapRules = DEFAULT_SWAP_RULES): Promise<{ members: MemberInfo[]; agg: AggMember[] }> {
+  const rows = await sql<{ id: string; kind: 'human' | 'agent'; handle: string; wallet: string; owner_id: string | null; owner_changed_at: Date | null; first_funder: string | null }[]>`
+    select m.id, m.kind, m.handle, m.wallet, m.owner_id, m.owner_changed_at,
       case when w.first_funder is not null
         and (select count(*) from wallets f where f.first_funder = w.first_funder) <= ${rules.maxFunderFanout}
         then w.first_funder end as first_funder
     from members m left join wallets w on w.address = m.wallet
     where m.status = 'active' and not (m.kind = 'human' and coalesce(w.is_contract, false))`;
-  const members: MemberInfo[] = memberRows.map((r) => ({
-    id: r.id, kind: r.kind, handle: r.handle, wallet: r.wallet, ownerId: r.owner_id, firstFunder: r.first_funder,
-  }));
-  if (members.length === 0) return { members, aggs: [] };
+  return {
+    members: rows.map((r) => ({ id: r.id, kind: r.kind, handle: r.handle, wallet: r.wallet, ownerId: r.owner_id, firstFunder: r.first_funder })),
+    agg: rows.map((r) => ({ id: r.id, wallet: r.wallet, ownerId: r.owner_id, ownerChangedAt: r.owner_changed_at ? new Date(r.owner_changed_at).toISOString() : null })),
+  };
+}
 
+export async function leaderboardInputs(sql: Sql, window: { from: Date; to: Date }, rules: SwapRules = DEFAULT_SWAP_RULES): Promise<LeaderboardInputs> {
+  const { members, agg } = await leaderboardMembers(sql, rules);
+  if (members.length === 0) return { members, aggs: [] };
+  return { members, aggs: await tokenAggs(sql, window, agg, rules) };
+}
+
+/**
+ * Per member and token: flows in the window from this database's `swaps`, with atomic round trips and
+ * same-block wash against a teammate or funding cluster left out. Funding clusters come from this
+ * database's own `wallets.first_funder`, so on Elysium they're Elysium funders.
+ */
+export async function tokenAggs(sql: Sql, window: { from: Date; to: Date }, members: AggMember[], rules: SwapRules = DEFAULT_SWAP_RULES): Promise<TokenAgg[]> {
+  const { from, to } = window;
+  if (members.length === 0) return [];
+  const input = members.map((m) => ({ id: m.id, wallet: m.wallet.toLowerCase(), owner_id: m.ownerId, owner_changed_at: m.ownerChangedAt }));
   const rows = await sql<{
     member_id: string; token: string; trades: number;
     bought_tokens: number; bought_usd: number; sold_tokens: number; sold_usd: number;
     l_trades: number; l_bought_tokens: number; l_bought_usd: number; l_sold_tokens: number; l_sold_usd: number;
     price_usd: number | null; liquidity_usd: number | null; owned: boolean;
   }[]>`
-    with m as (
-      select m.id, m.wallet, m.owner_id, m.owner_changed_at, coalesce(m.owner_id, m.id) as team,
+    with x as (
+      select * from jsonb_to_recordset(${sql.json(input as never)}::jsonb)
+        as x(id text, wallet text, owner_id text, owner_changed_at timestamptz)
+    ),
+    m as (
+      select x.id, x.wallet, x.owner_id, x.owner_changed_at, coalesce(x.owner_id, x.id) as team,
         case when w.first_funder is not null
           and (select count(*) from wallets f where f.first_funder = w.first_funder) <= ${rules.maxFunderFanout}
           then w.first_funder end as funder
-      from members m left join wallets w on w.address = m.wallet
-      where m.status = 'active' and not (m.kind = 'human' and coalesce(w.is_contract, false))
+      from x left join wallets w on w.address = x.wallet
     ),
     ms as (
       select s.*, m.id as member_id, m.team, m.funder, m.owner_id, m.owner_changed_at
@@ -78,7 +108,7 @@ export async function leaderboardInputs(sql: Sql, window: { from: Date; to: Date
             or cw.first_funder = ms.trader))
     group by ms.member_id, ms.token, t.price_usd, t.liquidity_usd`;
 
-  const aggs: TokenAgg[] = rows.map((r) => ({
+  return rows.map((r): TokenAgg => ({
     memberId: r.member_id,
     token: r.token,
     trades: r.trades,
@@ -92,7 +122,6 @@ export async function leaderboardInputs(sql: Sql, window: { from: Date; to: Date
       ? { trades: r.l_trades, boughtTokens: r.l_bought_tokens, boughtUsd: r.l_bought_usd, soldTokens: r.l_sold_tokens, soldUsd: r.l_sold_usd }
       : undefined,
   }));
-  return { members, aggs };
 }
 
 export type Window = '24h' | '7d' | '30d';

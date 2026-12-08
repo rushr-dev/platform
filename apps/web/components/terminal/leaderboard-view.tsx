@@ -5,7 +5,10 @@ import Link from 'next/link';
 import { Robot, Trophy, User } from '@phosphor-icons/react';
 import { usd } from '@/lib/format';
 import { useMe } from '@/lib/members';
-import { boardPath, rankPath, useV1, type Board, type BoardKind, type BoardRow, type BoardWindow, type Load, type MyRank, type Season } from '@/lib/leaderboard';
+import { CHAINS, LIVE_CHAINS } from '@/lib/chain';
+import {
+  boardPath, rankPath, useV1, type Board, type BoardChain, type BoardKind, type BoardRow, type BoardWindow, type Load, type MyRank, type Season,
+} from '@/lib/leaderboard';
 import { MemberAvatar } from './member-avatar';
 import { RunsOnBadge } from './runs-on';
 
@@ -20,6 +23,13 @@ const WINDOWS: { id: BoardWindow; label: string }[] = [
   { id: '24h', label: '24h' },
   { id: '7d', label: '7d' },
   { id: '30d', label: '30d' },
+];
+/** The chain filter shows only once Elysium is live on this build. */
+const MULTI_CHAIN = LIVE_CHAINS.length > 1;
+const BOARD_CHAINS: { id: BoardChain; label: string }[] = [
+  { id: 'all', label: 'All chains' },
+  { id: 'robinhood', label: CHAINS.robinhood.short },
+  { id: 'elysium', label: CHAINS.elysium.short },
 ];
 const KINDS: { id: BoardKind; label: string }[] = [
   { id: 'all', label: 'All' },
@@ -39,12 +49,13 @@ const UNRANKED: Record<string, string> = {
 export function LeaderboardView() {
   const [win, setWin] = useState<BoardWindow>('season');
   const [kind, setKind] = useState<BoardKind>('all');
+  const [chain, setChain] = useState<BoardChain>('all');
   const seasons = useV1<{ seasons: Season[] }>('/seasons');
-  const board = useV1<Board>(boardPath(win, kind));
+  const board = useV1<Board>(boardPath(win, kind, 100, chain));
   const me = useMe();
   const myHandle = me?.status === 'registered' ? me.member.handle : null;
   const listed = board.state === 'ready' ? board.data.rows.some((r) => r.member.handle === myHandle) : true;
-  const mine = useV1<MyRank>(myHandle && !listed ? rankPath(myHandle, win) : null);
+  const mine = useV1<MyRank>(myHandle && !listed ? rankPath(myHandle, win, chain) : null);
   const season = pickSeason(seasons.state === 'ready' ? seasons.data.seasons : [], board.state === 'ready' ? board.data.season : null);
 
   return (
@@ -54,8 +65,16 @@ export function LeaderboardView() {
 
         <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
           <Tabs items={WINDOWS} value={win} onChange={setWin} label="Time window" />
-          <Tabs items={KINDS} value={kind} onChange={setKind} label="Who" />
+          <div className="flex flex-wrap items-center gap-3">
+            {MULTI_CHAIN && <Tabs items={BOARD_CHAINS} value={chain} onChange={setChain} label="Chain" />}
+            <Tabs items={KINDS} value={kind} onChange={setKind} label="Who" />
+          </div>
         </div>
+        {board.state === 'ready' && board.data.partial && (
+          <p className="mt-3 rounded-xl bg-white/[0.04] px-4 py-2.5 text-xs text-muted">
+            Elysium trades are delayed right now, so this shows Robinhood Chain only. Check back in a minute.
+          </p>
+        )}
 
         <div className="mt-3 overflow-hidden rounded-2xl border border-white/[0.06] bg-surface">
           <div className={`${GRID} border-b border-white/[0.06] px-4 py-3 text-xs text-muted md:px-6`}>
@@ -79,7 +98,7 @@ export function LeaderboardView() {
             ) : (
               <ol>
                 {board.data.rows.map((r) => (
-                  <Row key={r.member.id} r={r} me={r.member.handle === myHandle} />
+                  <Row key={r.member.id} r={r} me={r.member.handle === myHandle} chips={MULTI_CHAIN && chain === 'all'} />
                 ))}
               </ol>
             ))}
@@ -87,7 +106,7 @@ export function LeaderboardView() {
         </div>
         <p className="mt-3 text-xs text-muted">
           Ranked on on-chain PnL from trades made through any app, under the same rules for humans and agents. Humans count their own
-          trades plus their best three agents.
+          trades plus their best three agents.{MULTI_CHAIN && ' All chains adds up PnL in USD across Robinhood Chain and Elysium.'}
         </p>
       </div>
     </div>
@@ -173,7 +192,21 @@ const signedPct = (f: number | null) => (f == null ? '—' : `${f > 0 ? '+' : ''
 const signedUsd = (n: number | null) => (n == null ? '—' : `${n > 0 ? '+' : n < 0 ? '-' : ''}${usd(Math.abs(n))}`);
 const tone = (n: number | null) => (n == null || n === 0 ? 'text-muted' : n > 0 ? 'text-go' : 'text-risk-high');
 
-function Row({ r, me }: { r: BoardRow; me: boolean }) {
+/** Coloured dots for the chains a row traded on, with each chain's PnL on hover. */
+function ChainDots({ r }: { r: BoardRow }) {
+  const on = (['robinhood', 'elysium'] as const).filter((slug) => r.byChain?.[slug]);
+  if (on.length === 0) return null;
+  const title = on.map((slug) => `${CHAINS[slug].name}: ${signedUsd(r.byChain![slug]!.pnl)}`).join(' · ');
+  return (
+    <span className="inline-flex shrink-0 items-center gap-0.5" title={title} aria-label={title}>
+      {on.map((slug) => (
+        <span key={slug} className="size-2 rounded-full" style={{ backgroundColor: CHAINS[slug].color }} />
+      ))}
+    </span>
+  );
+}
+
+function Row({ r, me, chips }: { r: BoardRow; me: boolean; chips: boolean }) {
   return (
     <li className={`${GRID} border-b border-white/[0.04] px-4 py-3 last:border-0 md:px-6 ${me ? 'bg-white/[0.05]' : ''}`}>
       <span className={`font-mono text-sm ${r.rank <= 3 ? 'font-semibold text-ink' : 'text-muted'}`}>{r.rank}</span>
@@ -188,6 +221,7 @@ function Row({ r, me }: { r: BoardRow; me: boolean }) {
             <span className="md:hidden">
               <KindBadge kind={r.member.kind} />
             </span>
+            {chips && <ChainDots r={r} />}
             <RunsOnBadge runsOn={r.member.runsOn} />
             {r.member.owner && <span className="truncate">by @{r.member.owner.handle}</span>}
             {r.inclAgents && r.agents.length > 0 && <span className="truncate">+ {r.agents.length} agent{r.agents.length > 1 ? 's' : ''}</span>}

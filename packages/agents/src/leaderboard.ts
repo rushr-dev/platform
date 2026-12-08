@@ -23,6 +23,15 @@ export interface TokenAgg extends Flows {
   liquidityUsd: number | null;
   /** Same flows, but only trades made while linked to the current owner (agents with an owner). */
   linked?: Flows & { trades: number };
+  /** Chain the trades were on, when the board mixes chains (0 when unknown). */
+  chainId?: number;
+}
+
+/** A member's own PnL, volume and trades on one chain. */
+export interface ChainStats {
+  pnl: number;
+  volumeUsd: number;
+  trades: number;
 }
 
 export interface RankConfig extends PnlConfig {
@@ -53,6 +62,8 @@ export interface MemberStats {
   winRate: number | null;
   /** Agent only: PnL from trades while linked to its current owner. */
   linkedPnl: number;
+  /** Own PnL, volume and trades per chain id (key 0 when aggs carry no chain). */
+  byChain: Record<number, ChainStats>;
 }
 
 export interface Row extends MemberStats {
@@ -72,8 +83,13 @@ export interface Leaderboard {
 
 function memberStats(member: MemberInfo, aggs: TokenAgg[], cfg: PnlConfig): MemberStats {
   let realized = 0, unrealized = 0, volumeUsd = 0, investedUsd = 0, trades = 0, tokens = 0, wins = 0, linkedPnl = 0;
+  const byChain: Record<number, ChainStats> = {};
   for (const a of aggs) {
     const p = tokenPnl(a, a, cfg);
+    const c = (byChain[a.chainId ?? 0] ??= { pnl: 0, volumeUsd: 0, trades: 0 });
+    c.pnl += p.pnl;
+    c.volumeUsd += a.boughtUsd + a.soldUsd;
+    c.trades += a.trades;
     realized += p.realized;
     unrealized += p.unrealized;
     volumeUsd += a.boughtUsd + a.soldUsd;
@@ -99,6 +115,7 @@ function memberStats(member: MemberInfo, aggs: TokenAgg[], cfg: PnlConfig): Memb
     tokens,
     winRate: positions > 0 ? wins / positions : null,
     linkedPnl,
+    byChain,
   };
 }
 

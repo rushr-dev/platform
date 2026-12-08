@@ -2,8 +2,11 @@
 import { runsOnOf } from './raeto';
 import { Hono } from 'hono';
 import type { Sql } from 'postgres';
-import { DAY_RANK_CONFIG, DEFAULT_RANK_CONFIG, rank, type Board, type Leaderboard } from '@rushr/agents/leaderboard';
-import { leaderboardInputs, WINDOW_MS, type Window } from '@rushr/agents/sql';
+import { activeChain } from '@rushr/core';
+import { DAY_RANK_CONFIG, DEFAULT_RANK_CONFIG, rank, type Board, type ChainStats, type Leaderboard, type TokenAgg } from '@rushr/agents/leaderboard';
+import { leaderboardMembers, tokenAggs, WINDOW_MS, type AggMember, type Window } from '@rushr/agents/sql';
+import type { AgentsEnv } from './env';
+import { ELYSIUM_CHAIN_ID } from './elysium-market';
 import { expensiveRead, fail, flag, PRIVATE, publicCache, requireMember, type C, type Ctx } from './http';
 import { memberByRef } from './members';
 
@@ -16,6 +19,19 @@ interface Season {
 
 const WINDOWS = ['24h', '7d', '30d', 'season'] as const;
 const BOARDS: Board[] = ['all', 'human', 'agent'];
+/** Which chains' trades count: both (USD summed), or one. */
+export type BoardChain = 'all' | 'robinhood' | 'elysium';
+const BOARD_CHAINS: BoardChain[] = ['all', 'robinhood', 'elysium'];
+const CHAIN_IDS: Record<Exclude<BoardChain, 'all'>, number> = { robinhood: 4663, elysium: ELYSIUM_CHAIN_ID };
+
+function boardChain(c: C): BoardChain {
+  const chain = (c.req.query('chain') ?? 'all') as BoardChain;
+  if (!BOARD_CHAINS.includes(chain)) throw fail(422, 'invalid_field', `chain is one of ${BOARD_CHAINS.join(', ')}.`, { field: 'chain' });
+  if (chain === 'elysium' && c.env.LEADERBOARD_ELYSIUM !== '1') throw fail(404, 'feature_disabled', 'The Elysium board is not enabled yet.');
+  return chain;
+}
+
+type BoardEnv = Pick<AgentsEnv, 'ELYSIUM_API_URL' | 'LEADERBOARD_ELYSIUM'>;
 
 async function currentSeason(sql: Sql, id?: string): Promise<Season | null> {
   const [s] = id
@@ -41,12 +57,63 @@ async function resolveWindow(c: C): Promise<Resolved> {
   return { window, from: season.starts_at, to: new Date(Math.min(now.getTime(), season.ends_at.getTime())), season };
 }
 
-export async function computeBoard(sql: Sql, r: Resolved, board: Board): Promise<Leaderboard> {
-  const inputs = await leaderboardInputs(sql, { from: r.from, to: r.to });
-  return rank(inputs.members, inputs.aggs, board, r.window === '24h' ? DAY_RANK_CONFIG : DEFAULT_RANK_CONFIG);
+/**
+ * Elysium's swaps live in its own database: its worker aggregates them for our members (POST /leaderboard/aggs,
+ * leaderboard-aggs.ts). Null when it can't be reached, so the board falls back to this chain with `partial`.
+ */
+async function elysiumAggs(env: BoardEnv, r: Resolved, members: AggMember[]): Promise<TokenAgg[] | null> {
+  const base = env.ELYSIUM_API_URL ?? 'https://api-elysium.rushr.trade';
+  try {
+    const res = await fetch(`${base}/leaderboard/aggs`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ from: r.from.toISOString(), to: r.to.toISOString(), members }),
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
+      return null;
+    }
+    const body = (await res.json()) as { aggs?: TokenAgg[] };
+    return Array.isArray(body.aggs) ? body.aggs : null;
+  } catch {
+    return null;
+  }
+}
+
+export interface ChainBoard extends Leaderboard {
+  /** True when Elysium was asked for but couldn't be reached: the board shows this chain only. */
+  partial: boolean;
+}
+
+export async function computeBoard(sql: Sql, r: Resolved, board: Board, chain: BoardChain = 'all', env: BoardEnv = {}): Promise<ChainBoard> {
+  const home = activeChain().id;
+  const { members, agg } = await leaderboardMembers(sql);
+  const window = { from: r.from, to: r.to };
+  const [here, elysium] = await Promise.all([
+    chain === 'elysium' || members.length === 0 ? [] : tokenAggs(sql, window, agg),
+    chain === 'robinhood' || members.length === 0 || home === ELYSIUM_CHAIN_ID || env.LEADERBOARD_ELYSIUM !== '1' ? [] : elysiumAggs(env, r, agg),
+  ]);
+  const partial = elysium === null;
+  const aggs: TokenAgg[] = [
+    ...here.map((a) => ({ ...a, chainId: home })),
+    ...(elysium ?? []).map((a) => ({ ...a, chainId: ELYSIUM_CHAIN_ID })),
+  ];
+  const lb = rank(members, aggs, board, r.window === '24h' ? DAY_RANK_CONFIG : DEFAULT_RANK_CONFIG);
+  return { ...lb, partial };
 }
 
 const round = (n: number | null) => (n === null ? null : Math.round(n * 100) / 100);
+
+/** A row's own PnL, volume and trades per chain, by chain name (chains with no trades are left out). */
+function byChainOut(by: Record<number, ChainStats>) {
+  const out: Partial<Record<Exclude<BoardChain, 'all'>, { pnl: number | null; volumeUsd: number | null; trades: number }>> = {};
+  for (const [name, id] of Object.entries(CHAIN_IDS) as [Exclude<BoardChain, 'all'>, number][]) {
+    const s = by[id];
+    if (s && s.trades > 0) out[name] = { pnl: round(s.pnl), volumeUsd: round(s.volumeUsd), trades: s.trades };
+  }
+  return out;
+}
 
 async function present(sql: Sql, lb: Leaderboard, limit: number) {
   const rows = lb.rows.slice(0, limit);
@@ -82,6 +149,7 @@ async function present(sql: Sql, lb: Leaderboard, limit: number) {
       inclAgents: r.inclAgents,
       agentsPnl: round(r.agentsPnl),
       agents: r.agentIds.map(lite),
+      byChain: byChainOut(r.byChain),
     };
   });
 }
@@ -103,19 +171,24 @@ leaderboard.get('/leaderboard', async (c) => {
   const limit = Math.min(Math.max(Number(c.req.query('limit') ?? 100) || 100, 1), 200);
   const sql = c.var.sql;
   const r = await resolveWindow(c);
-  // A finished season serves its frozen standings.
-  if (r.season && r.season.ends_at.getTime() <= Date.now()) {
+  const chain = boardChain(c);
+  // A finished season serves its frozen standings (frozen with every chain, so for chain=all only).
+  if (chain === 'all' && r.season && r.season.ends_at.getTime() <= Date.now()) {
     const frozen = await sql<{ data: unknown }[]>`
       select data from season_standings where season_id = ${r.season.id} and board = ${kind} order by rank limit ${limit}`;
     if (frozen.length) {
-      return c.json({ window: r.window, season: seasonOut(r.season), from: r.from, to: r.to, final: true, rows: frozen.map((f) => f.data) }, 200, publicCache(300));
+      return c.json({ window: r.window, chain, season: seasonOut(r.season), from: r.from, to: r.to, final: true, partial: false, rows: frozen.map((f) => f.data) }, 200, publicCache(300));
     }
   }
-  const lb = await computeBoard(sql, r, kind);
+  const lb = await computeBoard(sql, r, kind, chain, c.env);
   return c.json(
-    { window: r.window, season: r.season ? seasonOut(r.season) : null, from: r.from, to: r.to, final: false, updatedAt: new Date(), rows: await present(sql, lb, limit) },
+    {
+      window: r.window, chain, season: r.season ? seasonOut(r.season) : null, from: r.from, to: r.to, final: false, partial: lb.partial,
+      updatedAt: new Date(), rows: await present(sql, lb, limit),
+    },
     200,
-    publicCache(30),
+    // A partial board (Elysium unreachable) is cached briefly so it heals soon.
+    publicCache(lb.partial ? 10 : 30),
   );
 });
 
@@ -126,7 +199,8 @@ leaderboard.get('/members/:ref/rank', async (c) => {
   if (!m) throw fail(404, 'not_found', 'No such member.');
   const r = await resolveWindow(c);
   const board: Board = m.kind === 'agent' ? 'agent' : 'human';
-  const lb = await computeBoard(c.var.sql, r, 'all');
+  const chain = boardChain(c);
+  const lb = await computeBoard(c.var.sql, r, 'all', chain, c.env);
   const row = lb.rows.find((x) => x.member.id === m.id);
   // Place among the same kind, in board order (so members with no trades come after traders, like on the board).
   const kindRank = row ? lb.rows.filter((x) => x.member.kind === m.kind).indexOf(row) + 1 : null;
@@ -134,6 +208,8 @@ leaderboard.get('/members/:ref/rank', async (c) => {
   return c.json(
     {
       window: r.window,
+      chain,
+      partial: lb.partial,
       season: r.season ? seasonOut(r.season) : null,
       rank: row?.rank ?? null,
       [board === 'agent' ? 'agentRank' : 'humanRank']: kindRank,
@@ -154,16 +230,22 @@ leaderboard.get('/seasons', async (c) => {
 const seasonOut = (s: Season) => ({ id: s.id, name: s.name, startsAt: s.starts_at, endsAt: s.ends_at });
 
 /** Admin: snapshot a finished season's boards into season_standings (owner recorded as at season end). */
-export async function freezeSeason(sql: Sql, id: string) {
+export async function freezeSeason(sql: Sql, id: string, env: BoardEnv = {}) {
   const season = await currentSeason(sql, id);
   if (!season) throw fail(404, 'not_found', 'No such season.');
   if (season.ends_at.getTime() > Date.now()) throw fail(409, 'season_running', 'The season has not ended yet.');
   const r: Resolved = { window: 'season', from: season.starts_at, to: season.ends_at, season };
+  // Compute every board first: never freeze one that's missing Elysium.
+  const boards: { board: Board; rows: Awaited<ReturnType<typeof present>> }[] = [];
+  for (const board of BOARDS) {
+    const lb = await computeBoard(sql, r, board, 'all', env);
+    if (lb.partial) throw fail(503, 'elysium_unavailable', 'Elysium could not be reached; try freezing again shortly.');
+    boards.push({ board, rows: await present(sql, lb, 1000) });
+  }
   let total = 0;
   await sql.begin(async (tx) => {
     await tx`delete from season_standings where season_id = ${id}`;
-    for (const board of BOARDS) {
-      const rows = await present(sql, await computeBoard(sql, r, board), 1000);
+    for (const { board, rows } of boards) {
       for (const row of rows) {
         await tx`insert into season_standings (season_id, board, rank, member_id, owner_id, pnl, data)
           values (${id}, ${board}, ${row.rank}, ${row.member.id}, ${row.member.owner?.id ?? null}, ${row.score ?? 0}, ${tx.json(row as never)})`;
@@ -179,14 +261,14 @@ export async function freezeSeason(sql: Sql, id: string) {
 /** Board for suggestions: the running season if there is one, otherwise the last 30 days. Memoised per isolate for 60s. */
 let suggestionMemo: { at: number; window: Resolved; rows: Awaited<ReturnType<typeof present>> } | null = null;
 
-async function suggestionPool(sql: Sql) {
+async function suggestionPool(sql: Sql, env: BoardEnv) {
   if (suggestionMemo && Date.now() - suggestionMemo.at < 60_000) return suggestionMemo;
   const now = new Date();
   const season = await currentSeason(sql);
   const r: Resolved = season && season.ends_at > now
     ? { window: 'season', from: season.starts_at, to: now, season }
     : { window: '30d', from: new Date(now.getTime() - WINDOW_MS['30d']), to: now, season: null };
-  const rows = await present(sql, await computeBoard(sql, r, 'all'), 200);
+  const rows = await present(sql, await computeBoard(sql, r, 'all', 'all', env), 200);
   suggestionMemo = { at: Date.now(), window: r, rows };
   return suggestionMemo;
 }
@@ -197,7 +279,7 @@ export const resetSuggestionMemo = () => (suggestionMemo = null);
 async function suggestions(c: C, exclude: Set<string>) {
   const limit = Math.min(Math.max(Number(c.req.query('limit') ?? 10) || 10, 1), 50);
   const sql = c.var.sql;
-  const pool = await suggestionPool(sql);
+  const pool = await suggestionPool(sql, c.env);
   const picked = pool.rows.filter((r) => !exclude.has(r.member.id) && r.score !== null && r.score > 0).slice(0, limit);
   const counts = picked.length
     ? await sql<{ id: string; followers: number }[]>`select id, followers from members where id in ${sql(picked.map((p) => p.member.id))}`

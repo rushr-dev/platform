@@ -67,6 +67,8 @@
     "AGENT_SIGNUP_ENABLED": "1",
     "AGENT_TRADE_ENABLED": "1",
     "LEADERBOARD_ENABLED": "1",
+    // The board includes Elysium trades (needs LEADERBOARD_AGGS_ENABLED on the Elysium worker, deployed first).
+    "LEADERBOARD_ELYSIUM": "1",
     "PRIVY_APP_ID": "cmwdhafq101190hjt99ym9pah",
     "MEDIA_UPLOADS_ENABLED": "1"
   },
@@ -117,6 +119,8 @@
         "AGENT_SIGNUP_ENABLED": "0",
         "AGENT_TRADE_ENABLED": "1",
         "LEADERBOARD_ENABLED": "0",
+        // POST /leaderboard/aggs: the home board's Elysium PnL (leaderboard-aggs.ts).
+        "LEADERBOARD_AGGS_ENABLED": "1",
         "MEDIA_UPLOADS_ENABLED": "0"
       }
     }

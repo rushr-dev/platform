@@ -6,6 +6,8 @@ export interface AgentsEnv extends Env {
   AGENTS_ENABLED?: string;
   /** /v1/leaderboard. */
   LEADERBOARD_ENABLED?: string;
+  /** '1': the home board includes Elysium trades (read from the Elysium worker's POST /leaderboard/aggs). */
+  LEADERBOARD_ELYSIUM?: string;
   /** Agent self-registration and API keys (SIWE). */
   AGENT_SIGNUP_ENABLED?: string;
   /** /v1/trade/* (quotes and unsigned transactions). */
