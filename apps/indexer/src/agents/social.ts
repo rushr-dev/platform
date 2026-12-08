@@ -5,7 +5,8 @@ import { randomId } from '@rushr/agents/crypto';
 import { AUTO_HIDE_REPORTS, SOCIAL_LIMITS } from '@rushr/agents/limits';
 import { fail, isAddr, limit, publicCache, PRIVATE, requireMember, str, type C, type Ctx } from './http';
 import { memberByRef } from './members';
-import { ELYSIUM_CHAIN_ID, elysiumPeakSince, elysiumToken } from './elysium-market';
+import { ELYSIUM_CHAIN_ID, callKey, elysiumCallMarks, elysiumPeakSince, elysiumToken } from './elysium-market';
+import { callStats, type CallStatRow } from './call-stats';
 
 const PAGE = 20;
 const MAX_PAGE = 50;
@@ -378,35 +379,27 @@ social.get('/members/:ref/callouts', async (c) => {
 social.get('/members/:ref/callouts/stats', async (c) => {
   const m = await targetMember(c);
   const sql = c.var.sql;
-  const rows = await sql<{ id: string; stance: 'bullish' | 'bearish'; token: string; symbol: string | null; created_at: Date; base: number | null; now: number | null; peak: number | null }[]>`
-    select c.id, c.stance, c.token, t.symbol, c.created_at, c.price_at_post_usd::float8 as base, t.price_usd::float8 as now,
-      case when c.stance = 'bullish' and c.price_at_post_usd > 0 then
+  // Robinhood Chain calls read their token, price now and peak from this database; Elysium calls (chain_id 99901)
+  // from Elysium's API, which has its own tokens and candles (elysium-market.ts), batched per token.
+  const rows = await sql<CallStatRow[]>`
+    select c.id, c.chain_id, c.stance, c.token, t.symbol, c.created_at, c.price_at_post_usd::float8 as base, t.price_usd::float8 as now,
+      case when c.stance = 'bullish' and c.price_at_post_usd > 0 and c.chain_id = 4663 then
         (select max(k.high) from candles k where k.token = c.token and k.interval = '1m' and k.bucket >= date_trunc('minute', c.created_at))::float8
       end as peak
-    from callouts c left join tokens t on t.address = c.token
+    from callouts c left join tokens t on t.address = c.token and c.chain_id = 4663
     where c.author_id = ${m.id} and c.deleted_at is null and c.hidden_at is null`;
-  const scored = rows
-    .filter((r) => r.stance === 'bullish' && r.base && r.peak != null)
-    .map((r) => ({ ...r, x: Math.max(r.peak! / r.base!, r.now != null ? r.now / r.base! : 0) }));
-  const xs = scored.map((r) => r.x).sort((a, b) => a - b);
-  const median = xs.length ? (xs.length % 2 ? xs[(xs.length - 1) / 2]! : (xs[xs.length / 2 - 1]! + xs[xs.length / 2]!) / 2) : null;
-  const best = scored.reduce<(typeof scored)[number] | null>((b, r) => (!b || r.x > b.x ? r : b), null);
-  const withNow = scored.filter((r) => r.now != null);
-  return c.json(
-    {
-      calls: rows.length,
-      bullish: rows.filter((r) => r.stance === 'bullish').length,
-      bearish: rows.filter((r) => r.stance === 'bearish').length,
-      scored: scored.length,
-      hit2x: scored.filter((r) => r.x >= 2).length,
-      hitRate: scored.length ? scored.filter((r) => r.x >= 2).length / scored.length : null,
-      medianPeakPct: median != null ? (median - 1) * 100 : null,
-      greenNowRate: withNow.length ? withNow.filter((r) => r.now! > r.base!).length / withNow.length : null,
-      best: best ? { id: best.id, token: best.token, symbol: best.symbol, createdAt: best.created_at, peakPct: (best.x - 1) * 100 } : null,
-    },
-    200,
-    publicCache(30),
-  );
+  const elysium = rows.filter((r) => r.chain_id === ELYSIUM_CHAIN_ID);
+  if (elysium.length) {
+    const marks = await elysiumCallMarks(elysium.filter((r) => r.stance === 'bullish' && r.base).map((r) => ({ token: r.token, since: r.created_at })));
+    const cards = await Promise.all(elysium.map((r) => (marks.has(callKey(r.token, r.created_at)) ? null : elysiumToken(r.token))));
+    elysium.forEach((r, i) => {
+      const mk = marks.get(callKey(r.token, r.created_at));
+      r.symbol = mk?.symbol ?? cards[i]?.symbol ?? null;
+      r.now = mk ? mk.now : (cards[i]?.priceUsd ?? null);
+      r.peak = mk?.peak ?? null;
+    });
+  }
+  return c.json(callStats(rows), 200, publicCache(30));
 });
 
 social.get('/tokens/:address/callouts', async (c) => {

@@ -2,20 +2,22 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { erc20Abi, formatUnits, type Address } from 'viem';
-import { publicClient, USDG, useBalances } from './balances';
+import { publicClient, stableOf, useBalances } from './balances';
+import { CHAIN, type WebChain } from './chain';
 import { useEthQuote, useWalletPnl, type Position } from './profile';
 
 /**
- * A wallet's holdings for the wallet views: ETH and USDG plus every token it holds, valued in $.
+ * A wallet's holdings on one chain for the wallet views: the native token and stablecoin (ETH and USDG on
+ * Robinhood Chain, HYPE and USDC on Elysium) plus every token it holds, valued in $.
  *
  * Stopgap until this reads the API's holdings endpoint (/wallets/:w/holdings): the token list
- * comes from the wallet's positions (/wallets/:w/pnl), amounts and decimals are read on-chain in one
- * multicall, and prices are the positions' `price_usd`. ETH's price and 24h change come from
- * DexScreener. Per-token 24h change is null until the API provides it.
+ * comes from the wallet's positions (that chain's /wallets/:w/pnl), amounts and decimals are read on that same
+ * chain's RPC in one multicall, and prices are the positions' `price_usd`. The native price and 24h change come
+ * from DexScreener (ETH) or the chain's indexer. Per-token 24h change is null until the API provides it.
  */
 
 export interface Holding {
-  /** null for native ETH. */
+  /** null for the native token. */
   address: Address | null;
   symbol: string;
   name: string;
@@ -27,7 +29,7 @@ export interface Holding {
   priceUsd: number | null;
   valueUsd: number | null;
   change24hPct: number | null;
-  /** ETH and USDG: pinned to the top and never hidden as dust. */
+  /** The native token and the stablecoin: pinned to the top and never hidden as dust. */
   cash: boolean;
 }
 
@@ -47,9 +49,10 @@ export interface Holdings {
 type Onchain = Record<string, { raw: bigint; decimals: number }>;
 
 /** Balances and decimals for many tokens in one multicall; refreshed every 30s and on `tick`. */
-function useTokenBalances(wallet: Address | null, tokens: Address[], tick: number) {
+function useTokenBalances(wallet: Address | null, chain: WebChain, tokens: Address[], tick: number) {
   const [data, setData] = useState<Onchain | null>(null);
   const key = tokens.join(',');
+  useEffect(() => setData(null), [wallet, chain.slug]);
   useEffect(() => {
     if (!wallet || !tokens.length) return setData(tokens.length ? null : {});
     let live = true;
@@ -59,7 +62,7 @@ function useTokenBalances(wallet: Address | null, tokens: Address[], tick: numbe
           { address: t, abi: erc20Abi, functionName: 'balanceOf' as const, args: [wallet] as const },
           { address: t, abi: erc20Abi, functionName: 'decimals' as const },
         ]);
-        const res = await publicClient().multicall({ contracts, allowFailure: true });
+        const res = await publicClient(chain).multicall({ contracts, allowFailure: true });
         const out: Onchain = {};
         tokens.forEach((t, i) => {
           const bal = res[i * 2];
@@ -78,15 +81,23 @@ function useTokenBalances(wallet: Address | null, tokens: Address[], tick: numbe
       clearInterval(id);
     };
     // `key` stands for `tokens`.
-  }, [wallet, key, tick]);
+  }, [wallet, chain.slug, key, tick]);
   return data;
 }
 
-export function useWalletHoldings(wallet: Address | null): Holdings {
+/** Names for the cash rows. */
+const CASH: Record<WebChain['slug'], { native: string; stable: string; stableName: string }> = {
+  robinhood: { native: 'Ether', stable: 'USDG', stableName: 'Global Dollar' },
+  elysium: { native: 'Hype', stable: 'USDC', stableName: 'USD Coin' },
+};
+
+/** A wallet's holdings on `chain` (default: this page load's chain). Token list and balances both come from that chain. */
+export function useWalletHoldings(wallet: Address | null, chain: WebChain = CHAIN): Holdings {
   const [tick, setTick] = useState(0);
-  const { balances, refresh: refreshCash } = useBalances(wallet);
-  const eth = useEthQuote();
-  const pnl = useWalletPnl(wallet, tick);
+  const { balances, refresh: refreshCash } = useBalances(wallet, chain);
+  const eth = useEthQuote(chain);
+  const pnl = useWalletPnl(wallet, chain, tick);
+  const stable = stableOf(chain).toLowerCase();
   // Fresh every 15s, and right after this wallet's own trades (the `rushr:trade` event from
   // components/trade/use-quick-trade.ts): on confirmation and a few times after, as the RPC and the indexer catch up.
   useEffect(() => {
@@ -116,10 +127,10 @@ export function useWalletHoldings(wallet: Address | null): Holdings {
   const positions: Position[] = pnl.state === 'ready' ? pnl.data.positions : [];
   // Tokens the indexer thinks are held; the chain decides the amount.
   const tokens = useMemo(
-    () => positions.filter((p) => p.held_tokens && p.held_tokens !== '0' && p.token.toLowerCase() !== USDG).map((p) => p.token as Address),
-    [positions],
+    () => positions.filter((p) => p.held_tokens && p.held_tokens !== '0' && p.token.toLowerCase() !== stable).map((p) => p.token as Address),
+    [positions, stable],
   );
-  const onchain = useTokenBalances(wallet, tokens, tick);
+  const onchain = useTokenBalances(wallet, chain, tokens, tick);
 
   return useMemo(() => {
     const items: Holding[] = [];
@@ -127,8 +138,8 @@ export function useWalletHoldings(wallet: Address | null): Holdings {
       const ethAmt = Number(formatUnits(balances.eth, 18));
       items.push({
         address: null,
-        symbol: 'ETH',
-        name: 'Ether',
+        symbol: chain.nativeSymbol,
+        name: CASH[chain.slug].native,
         imageUrl: null,
         amount: ethAmt,
         raw: balances.eth,
@@ -140,9 +151,9 @@ export function useWalletHoldings(wallet: Address | null): Holdings {
       });
       const usdgAmt = Number(formatUnits(balances.usdg, 6));
       items.push({
-        address: USDG,
-        symbol: 'USDG',
-        name: 'Global Dollar',
+        address: stable as Address,
+        symbol: CASH[chain.slug].stable,
+        name: CASH[chain.slug].stableName,
         imageUrl: null,
         amount: usdgAmt,
         raw: balances.usdg,
@@ -195,5 +206,5 @@ export function useWalletHoldings(wallet: Address | null): Holdings {
         setTick((t) => t + 1);
       },
     };
-  }, [balances, eth, positions, onchain, pnl.state, tokens.length, refreshCash]);
+  }, [balances, eth, positions, onchain, pnl.state, tokens.length, refreshCash, chain, stable]);
 }

@@ -17,7 +17,7 @@ const DUST_USD = 1;
 
 /**
  * A standard wallet view: total balance with its 24h change, Deposit and Withdraw, then every
- * token held (ETH and USDG first, the rest by $ value) with dust behind a toggle. Rows open the
+ * token held (the native token and stablecoin first, e.g. ETH and USDG, the rest by $ value) with dust behind a toggle. Rows open the
  * token page. Used by the top-bar wallet drawer and the profile's cash card.
  */
 export function WalletOverview({
@@ -28,7 +28,7 @@ export function WalletOverview({
   dense = false,
 }: {
   wallet: Address | null;
-  /** From useWalletHoldings(wallet), owned by the caller so a page can reuse the total. */
+  /** From useWalletHoldings(wallet, chain), owned by the caller so a page can reuse the total. */
   holdings: Holdings;
   /** Extra header control (the profile's ⋯ menu). */
   menu?: React.ReactNode;
@@ -43,8 +43,9 @@ export function WalletOverview({
   const dust = h.items.filter((x) => !x.cash && (x.valueUsd ?? 0) < DUST_USD);
   const rows = showDust ? h.items : h.items.filter((x) => x.cash || (x.valueUsd ?? 0) >= DUST_USD);
   const up = (h.change24hUsd ?? 0) >= 0;
-  const cash = h.items.find((x) => x.symbol === 'ETH');
-  const usdg = h.items.find((x) => x.symbol === 'USDG');
+  // The native token (no address) and the stablecoin, whatever the chain calls them.
+  const cash = h.items.find((x) => x.cash && x.address == null);
+  const usdg = h.items.find((x) => x.cash && x.address != null);
 
   return (
     <section className={dense ? '' : 'rounded-2xl border border-white/[0.06] bg-surface p-4'} aria-label="Wallet">
@@ -115,7 +116,7 @@ export function WalletOverview({
           : rows.map((x) => <Row key={x.address ?? 'eth'} x={x} onNavigate={onNavigate} />)}
       </ul>
       {h.state === 'ready' && rows.length <= 2 && !dust.length && (cash?.raw ?? 0n) === 0n && (usdg?.raw ?? 0n) === 0n && (
-        <p className="mt-2 rounded-xl bg-white/[0.03] px-3 py-2.5 text-xs text-muted">Your wallet is empty. Deposit ETH or USDG on Robinhood Chain to start trading.</p>
+        <p className="mt-2 rounded-xl bg-white/[0.03] px-3 py-2.5 text-xs text-muted">Your wallet is empty. Deposit {cash?.symbol ?? chain.nativeSymbol} or {usdg?.symbol ?? 'USDG'} on {chain.name} to start trading.</p>
       )}
 
       {modal === 'deposit' && (
@@ -143,8 +144,8 @@ export function WalletOverview({
 
 function amountLabel(x: Holding) {
   if (x.amount === 0) return '0';
-  if (x.symbol === 'ETH') return x.amount < 0.0001 ? '<0.0001' : x.amount.toFixed(x.amount >= 10 ? 3 : 5).replace(/\.?0+$/, '');
-  if (x.symbol === 'USDG') return x.amount.toLocaleString('en-US', { maximumFractionDigits: 2 });
+  if (x.cash && x.address == null) return x.amount < 0.0001 ? '<0.0001' : x.amount.toFixed(x.amount >= 10 ? 3 : 5).replace(/\.?0+$/, '');
+  if (x.cash) return x.amount.toLocaleString('en-US', { maximumFractionDigits: 2 });
   return compact(x.amount);
 }
 
@@ -161,7 +162,7 @@ function Row({ x, onNavigate }: { x: Holding; onNavigate?: () => void }) {
         <span className="block text-sm">{x.valueUsd == null ? '—' : usd(x.valueUsd)}</span>
         <span className="block text-[11px] text-muted">
           {amountLabel(x)}
-          {change != null && !(x.symbol === 'USDG') && (
+          {change != null && !(x.cash && x.address != null) && (
             <span className={`ml-1.5 ${change >= 0 ? 'text-go' : 'text-risk-high'}`}>{pctSigned(change, 1)}</span>
           )}
           {change == null && <span className="ml-1.5 text-muted/60" title="24h change isn't available for this token yet">—</span>}
@@ -170,7 +171,7 @@ function Row({ x, onNavigate }: { x: Holding; onNavigate?: () => void }) {
     </>
   );
   const cls = 'flex items-center gap-3 rounded-xl px-2 py-2';
-  // ETH has no token page; everything else (USDG included) opens its token page.
+  // The native token has no token page; everything else (the stablecoin included) opens its token page.
   return (
     <li>
       {x.address ? (
@@ -194,7 +195,7 @@ function CoinIcon({ x }: { x: Holding }) {
         </svg>
       </span>
     );
-  if (x.symbol === 'USDG' && !x.imageUrl)
+  if (x.cash && x.address != null && !x.imageUrl)
     return (
       <span className="grid size-8 shrink-0 place-items-center rounded-full bg-[#0e7a4f] font-mono text-sm font-bold text-white" aria-hidden>
         $

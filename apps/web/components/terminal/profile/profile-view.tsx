@@ -8,9 +8,13 @@ import { useWalletHoldings } from '@/lib/holdings';
 import { age, compact, countFmt, dateUtc, short, usd, usdSigned } from '@/lib/format';
 import { useMe } from '@/lib/members';
 import { useNow } from '@/lib/now';
+import { useChain } from '@/lib/chain-context';
+import { LIVE_CHAINS, chainOf, type ChainSlug, type WebChain } from '@/lib/chain';
+import type { CombinedPnl } from '@/lib/wallet-api';
 import {
   followRef,
   useCallStats,
+  useCombinedPnl,
   useCallouts,
   useProfileMember,
   useRelationship,
@@ -77,12 +81,12 @@ function profileShare(handle: string, own: boolean): ShareTarget {
 }
 
 /** One position's card: realized result when closed, open PnL while held. */
-function positionShare(handle: string, own: boolean, p: Position, pnl: number, pnlPct: number | null): ShareTarget {
+function positionShare(handle: string, own: boolean, p: Position, pnl: number, pnlPct: number | null, chain: WebChain): ShareTarget {
   const result = pnlPct != null ? `${pnl >= 0 ? '+' : ''}${pnlPct.toFixed(1)}%` : usdSigned(pnl);
   return {
     title: own ? `Share your $${p.symbol} trade` : `Share @${handle}'s $${p.symbol} trade`,
     image: () => `/card/position/${handle}/${p.token}`,
-    link: () => `${window.location.origin}/token/${p.token}?pnl=${handle}`,
+    link: () => `${window.location.origin}/token/${p.token}?pnl=${handle}${LIVE_CHAINS.length > 1 ? `&chain=${chain.slug}` : ''}`,
     text: () => `${result} on $${p.symbol} ${own ? '' : `by @${handle} `}on @rushrtrade ${pnl >= 0 ? '📈' : '📉'}`.replace(/\s+/g, ' '),
     filename: () => `rushr-${handle}-${p.symbol.toLowerCase()}.png`,
   };
@@ -146,27 +150,36 @@ const seedOf = (u: AuthUser) => `0x${[...u.id].map((c) => c.charCodeAt(0).toStri
 /* ------------------------------------------------------------------ page */
 
 function ProfilePage({ view, onEdited }: { view: View; onEdited?: () => void }) {
-  const pnl = useWalletPnl(view.wallet);
-  const holdings = useWalletHoldings(view.wallet);
+  // The chain tab (Robinhood | Elysium) drives positions, trades and the chart; it opens on the header's chain.
+  // The headline PnL adds up every chain.
+  const pageChain = useChain();
+  const [slug, setSlug] = useState<ChainSlug>(pageChain.slug);
+  const chain = chainOf(slug);
+  const pnl = useWalletPnl(view.wallet, chain);
+  const combined = useCombinedPnl(view.wallet);
+  // The wallet card (deposit, withdraw) stays on the page's chain, where trades and sends happen.
+  const holdings = useWalletHoldings(view.wallet, pageChain);
+  const tabHoldings = useWalletHoldings(chain.slug !== pageChain.slug ? view.wallet : null, chain);
   const positions = pnl.state === 'ready' ? pnl.data.positions : [];
   const summary = pnl.state === 'ready' ? pnl.data.summary : null;
-  // Everything the wallet holds at today's prices (ETH, USDG and tokens, read on-chain).
-  const total = holdings.totalUsd;
+  // Everything the wallet holds on the tab's chain at today's prices (native, stablecoin and tokens, read on-chain).
+  const total = (chain.slug === pageChain.slug ? holdings : tabHoldings).totalUsd;
 
   return (
     <div className="h-full overflow-y-auto">
       <div className="mx-auto max-w-[1400px] pb-8">
-        <Header view={view} summary={summary} onEdited={onEdited} />
+        <Header view={view} trades={combined.state === 'ready' ? combined.data.summary.trades : null} onEdited={onEdited} />
+        {LIVE_CHAINS.length > 1 && <ChainTabs value={slug} onChange={setSlug} />}
         <div className="grid gap-3 px-3 sm:px-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)] xl:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)_300px]">
           <div className="min-w-0 space-y-3">
-            <Portfolio wallet={view.wallet} total={total} summary={summary} loading={pnl.state === 'loading'} />
+            <Portfolio wallet={view.wallet} chain={chain} total={total} summary={summary} combined={combined.state === 'ready' ? combined.data : null} loading={pnl.state === 'loading'} />
             {view.own && <CashbackCard />}
             {view.own && <ReferralCard />}
             {view.own && <WalletOverview wallet={view.wallet} holdings={holdings} menu={<WalletMenu />} />}
-            <Positions state={pnl.state} positions={positions} handle={view.handle} own={view.own} />
+            <Positions key={chain.slug} chain={chain} state={pnl.state} positions={positions} handle={view.handle} own={view.own} />
           </div>
           <div className="min-w-0">
-            <Activity handle={view.handle} wallet={view.wallet} />
+            <Activity handle={view.handle} wallet={view.wallet} chain={chain} />
           </div>
           <div className="min-w-0 space-y-3 lg:col-span-2 xl:col-span-1">
             <TopTraders exclude={view.handle} />
@@ -179,7 +192,7 @@ function ProfilePage({ view, onEdited }: { view: View; onEdited?: () => void }) 
 
 /* ------------------------------------------------------------------ header */
 
-function Header({ view, summary, onEdited }: { view: View; summary: PnlSummary | null; onEdited?: () => void }) {
+function Header({ view, trades, onEdited }: { view: View; trades: number | null; onEdited?: () => void }) {
   const { authenticated } = useAuth();
   const m = view.member;
   const rel = useRelationship(view.own ? null : view.handle, authenticated);
@@ -284,7 +297,7 @@ function Header({ view, summary, onEdited }: { view: View; summary: PnlSummary |
               Avg hold <span className="text-ink/80">—</span>
             </span>
             <span>
-              Trades <span className="font-mono text-ink/80">{countFmt(summary?.trades)}</span>
+              Trades <span className="font-mono text-ink/80">{countFmt(trades)}</span>
             </span>
             {m?.createdAt && <span>Joined {dateUtc(m.createdAt)}</span>}
           </div>
@@ -330,9 +343,86 @@ function Count({ label, value }: { label: string; value: number | null }) {
 type Range = PnlRange;
 const RANGE_LABEL: Record<Range, string> = { '24h': '24H', '7d': '7D', '30d': '30D', all: 'ALL' };
 
-function Portfolio({ wallet, total, summary, loading }: { wallet: string | null; total: number | null; summary: PnlSummary | null; loading: boolean }) {
+/**
+ * The profile's chain tab, shown when more than one chain is live: picks the chain for positions, trades and the
+ * PnL chart. The headline above it adds up every chain.
+ */
+function ChainTabs({ value, onChange }: { value: ChainSlug; onChange: (s: ChainSlug) => void }) {
+  return (
+    <div className="mb-3 px-3 sm:px-4">
+      <div role="tablist" aria-label="Chain" className="inline-flex gap-1 rounded-xl border border-white/[0.06] bg-surface p-1">
+        {LIVE_CHAINS.map((c) => (
+          <button
+            key={c.slug}
+            type="button"
+            role="tab"
+            aria-selected={value === c.slug}
+            onClick={() => onChange(c.slug)}
+            className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium ${value === c.slug ? 'bg-white/[0.08] text-ink' : 'text-muted hover:text-ink'}`}
+          >
+            <span className="size-1.5 rounded-full" style={{ background: c.color }} aria-hidden />
+            {c.short}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** A token page link on `chain`: a plain link on the page's chain, a full load with ?chain= on another (switching chains reloads). */
+function TokenLink({ chain, token, className, children }: { chain: WebChain; token: string; className?: string; children: React.ReactNode }) {
+  const pageChain = useChain();
+  if (chain.slug === pageChain.slug)
+    return (
+      <Link href={`/token/${token}`} className={className}>
+        {children}
+      </Link>
+    );
+  return (
+    <a href={`/token/${token}?chain=${chain.slug}`} className={className}>
+      {children}
+    </a>
+  );
+}
+
+/** Each chain's share of the all-time PnL, under the headline. */
+function ChainBreakdown({ c }: { c: CombinedPnl }) {
+  if (LIVE_CHAINS.length < 2) return null;
+  return (
+    <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 font-mono text-[11px] text-muted">
+      {c.chains.map((x) => (
+        <span key={x.chain} className="inline-flex items-center gap-1">
+          <span className="size-1.5 rounded-full" style={{ background: chainOf(x.chain).color }} aria-hidden />
+          <span className="font-sans">{chainOf(x.chain).short}</span>
+          <span className={x.totalUsd >= 0 ? 'text-brand' : 'text-risk-high'}>{usdSigned(x.totalUsd)}</span>
+        </span>
+      ))}
+      {c.missing.map((m) => (
+        <span key={m} className="font-sans text-muted/70" title="This chain's API didn't answer; the total leaves it out for now.">
+          {chainOf(m).short} unavailable
+        </span>
+      ))}
+    </div>
+  );
+}
+
+function Portfolio({
+  wallet,
+  chain,
+  total,
+  summary,
+  combined,
+  loading,
+}: {
+  wallet: string | null;
+  chain: WebChain;
+  total: number | null;
+  summary: PnlSummary | null;
+  combined: CombinedPnl | null;
+  loading: boolean;
+}) {
   const [range, setRange] = useState<Range>('7d');
-  const history = usePnlHistory(wallet, range);
+  const history = usePnlHistory(wallet, chain, range);
   const hist = history.state === 'ready' ? history.data : null;
   const realized =
     range === '24h' ? summary?.realized_24h_usd : range === '7d' ? summary?.realized_7d_usd : range === '30d' ? summary?.realized_30d_usd : summary?.realized_usd;
@@ -340,11 +430,22 @@ function Portfolio({ wallet, total, summary, loading }: { wallet: string | null;
   // The chart's own total is read live from the trades; the summary refreshes every few minutes.
   const value = range === 'all' ? allPnl : (hist?.realizedUsd ?? realized ?? null);
   const up = (value ?? 0) >= 0;
+  const multi = LIVE_CHAINS.length > 1;
+  // One chain: the headline is that chain's all-time PnL next to the value, as before.
   return (
     <section className="rounded-2xl border border-white/[0.06] bg-surface p-4">
-      <div className="text-xs text-muted">Portfolio value</div>
+      {multi && (
+        <div className="mb-3 border-b border-white/[0.05] pb-3">
+          <div className="text-xs text-muted">All-time PnL · all chains</div>
+          <div className={`mt-1 font-mono text-3xl font-semibold tracking-tight ${combined ? (combined.totalUsd >= 0 ? 'text-brand' : 'text-risk-high') : ''}`}>
+            {combined ? usdSigned(combined.totalUsd) : wallet ? '…' : '—'}
+          </div>
+          {combined && <ChainBreakdown c={combined} />}
+        </div>
+      )}
+      <div className="text-xs text-muted">Portfolio value{multi ? ` · ${chain.short}` : ''}</div>
       <div className="mt-1 flex flex-wrap items-baseline gap-x-3 gap-y-1">
-        <span className="font-mono text-3xl font-semibold tracking-tight">{loading && total == null ? '…' : total == null ? '—' : usd(total)}</span>
+        <span className={`font-mono font-semibold tracking-tight ${multi ? 'text-2xl' : 'text-3xl'}`}>{loading && total == null ? '…' : total == null ? '—' : usd(total)}</span>
         {value != null && (
           <span className={`flex items-center gap-0.5 font-mono text-sm ${up ? 'text-brand' : 'text-risk-high'}`}>
             {up ? <ArrowUp size={12} weight="bold" /> : <ArrowDown size={12} weight="bold" />}
@@ -359,7 +460,7 @@ function Portfolio({ wallet, total, summary, loading }: { wallet: string | null;
           </button>
         ))}
       </div>
-      <PnlChart history={hist} loading={history.state === 'loading'} label={`Realized PnL · ${RANGE_LABEL[range]}`} />
+      <PnlChart history={hist} loading={history.state === 'loading'} label={`Realized PnL · ${multi ? `${chain.short} · ` : ''}${RANGE_LABEL[range]}`} />
     </section>
   );
 }
@@ -401,7 +502,19 @@ function WalletMenu() {
 
 const DUST_USD = 1;
 
-function Positions({ state, positions, handle, own }: { state: 'loading' | 'ready' | 'unavailable'; positions: Position[]; handle: string | null; own: boolean }) {
+function Positions({
+  chain,
+  state,
+  positions,
+  handle,
+  own,
+}: {
+  chain: WebChain;
+  state: 'loading' | 'ready' | 'unavailable';
+  positions: Position[];
+  handle: string | null;
+  own: boolean;
+}) {
   const [tab, setTab] = useState<'open' | 'closed'>('open');
   const [dust, setDust] = useState(false);
   const [sharing, setSharing] = useState<ShareTarget | null>(null);
@@ -427,7 +540,9 @@ function Positions({ state, positions, handle, own }: { state: 'loading' | 'read
   return (
     <section className="overflow-hidden rounded-2xl border border-white/[0.06] bg-surface">
       <div className="flex items-center gap-1 border-b border-white/[0.05] px-3 py-2">
-        <h2 className="mr-2 text-sm font-semibold">Positions</h2>
+        <h2 className="mr-2 text-sm font-semibold">
+          Positions{LIVE_CHAINS.length > 1 && <span className="ml-1.5 text-[11px] font-normal text-muted">{chain.short}</span>}
+        </h2>
         {(['open', 'closed'] as const).map((t) => (
           <button key={t} type="button" onClick={() => setTab(t)} className={`rounded-lg px-2.5 py-1 text-xs capitalize ${tab === t ? 'bg-white/[0.08] text-ink' : 'text-muted hover:text-ink'}`}>
             {t}
@@ -458,7 +573,7 @@ function Positions({ state, positions, handle, own }: { state: 'loading' | 'read
             const pct = pnlPct != null ? `${pnl >= 0 ? '+' : ''}${pnlPct.toFixed(1)}%` : null;
             return (
               <li key={p.token} className="flex items-center border-t border-white/[0.03] first:border-0 hover:bg-white/[0.02]">
-                <Link href={`/token/${p.token}`} className="flex min-w-0 flex-1 items-center gap-3 py-2.5 pl-3">
+                <TokenLink chain={chain} token={p.token} className="flex min-w-0 flex-1 items-center gap-3 py-2.5 pl-3">
                   <TokenAvatar t={{ address: p.token, symbol: p.symbol, launchpad: null, image_url: p.image_url }} size={32} />
                   <span className="min-w-0 flex-1">
                     <span className="flex items-baseline gap-1.5">
@@ -484,13 +599,13 @@ function Positions({ state, positions, handle, own }: { state: 'loading' | 'read
                       </>
                     )}
                   </span>
-                </Link>
+                </TokenLink>
                 {handle ? (
                   <button
                     type="button"
                     aria-label={`Share the ${p.symbol} trade`}
                     title="Share"
-                    onClick={() => setSharing(positionShare(handle, own, p, open ? pnl : p.realized_usd, open ? pnlPct : p.bought_usd > 0 ? (p.realized_usd / p.bought_usd) * 100 : null))}
+                    onClick={() => setSharing(positionShare(handle, own, p, open ? pnl : p.realized_usd, open ? pnlPct : p.bought_usd > 0 ? (p.realized_usd / p.bought_usd) * 100 : null, chain))}
                     className="mx-1.5 shrink-0 rounded-lg p-2 text-muted transition hover:bg-white/[0.05] hover:text-ink"
                   >
                     <ShareNetwork size={15} />
@@ -524,20 +639,20 @@ function heldTokens(p: Position): number {
 // Positions, Transactions and Calls scroll inside their card past a max height, so a long history doesn't
 // stretch the whole profile page.
 
-function Activity({ handle, wallet }: { handle: string | null; wallet: string | null }) {
+function Activity({ handle, wallet, chain }: { handle: string | null; wallet: string | null; chain: WebChain }) {
   const [tab, setTab] = useState<'calls' | 'tx'>('calls');
   const [side, setSide] = useState<'all' | 'buy' | 'sell'>('all');
   const [min, setMin] = useState(0);
   const callouts = useCallouts(handle);
   const stats = useCallStats(handle);
-  const trades = useWalletTrades(tab === 'tx' ? wallet : null);
+  const trades = useWalletTrades(tab === 'tx' ? wallet : null, chain);
   return (
     <section className="overflow-hidden rounded-2xl border border-white/[0.06] bg-surface">
       <div className="flex flex-wrap items-center gap-1 border-b border-white/[0.05] px-3 py-2">
         {(
           [
             ['calls', callouts.state === 'ready' && callouts.data.length ? `Calls ${callouts.data.length}` : 'Calls'],
-            ['tx', 'Transactions'],
+            ['tx', LIVE_CHAINS.length > 1 ? `Transactions · ${chain.short}` : 'Transactions'],
           ] as const
         ).map(([id, label]) => (
           <button key={id} type="button" onClick={() => setTab(id)} className={`rounded-lg px-2.5 py-1 text-xs font-medium ${tab === id ? 'bg-white/[0.08] text-ink' : 'text-muted hover:text-ink'}`}>
@@ -577,21 +692,21 @@ function Activity({ handle, wallet }: { handle: string | null; wallet: string | 
       ) : trades.state !== 'ready' ? (
         <Empty text="Transactions show up here." sub="Each buy and sell with its size and the market cap at the time." />
       ) : (
-        <TradeList items={trades.data.filter((t) => (side === 'all' || t.side === side) && (t.usd ?? 0) >= min)} />
+        <TradeList chain={chain} items={trades.data.filter((t) => (side === 'all' || t.side === side) && (t.usd ?? 0) >= min)} />
       )}
     </section>
   );
 }
 
 /** The wallet's buys and sells: token, size, market cap at the price traded, and the result of each sell. */
-function TradeList({ items }: { items: WalletTrade[] }) {
+function TradeList({ chain, items }: { chain: WebChain; items: WalletTrade[] }) {
   const now = useNow(Date.now());
   if (!items.length) return <Empty text="No trades yet." />;
   return (
     <ul className="max-h-[36rem] overflow-y-auto overscroll-contain">
       {items.map((t) => (
         <li key={`${t.tx}:${t.logIndex}`} className="border-t border-white/[0.03] first:border-0">
-          <Link href={`/token/${t.token}`} className="flex items-center gap-3 px-3 py-2.5 hover:bg-white/[0.02]">
+          <TokenLink chain={chain} token={t.token} className="flex items-center gap-3 px-3 py-2.5 hover:bg-white/[0.02]">
             <span className={`w-9 shrink-0 rounded px-1.5 py-0.5 text-center text-[10px] font-semibold ${t.side === 'buy' ? 'bg-brand/15 text-brand' : 'bg-risk-high/15 text-risk-high'}`}>
               {t.side === 'buy' ? 'Buy' : 'Sell'}
             </span>
@@ -609,7 +724,7 @@ function TradeList({ items }: { items: WalletTrade[] }) {
                 {age(t.time * 1000, now)}
               </span>
             </span>
-          </Link>
+          </TokenLink>
         </li>
       ))}
     </ul>
