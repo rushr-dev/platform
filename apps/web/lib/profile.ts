@@ -1,16 +1,17 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { API_URL, HOME_API_URL } from './api';
-import { CHAIN } from './chain';
+import { CHAIN, LIVE_CHAINS, type WebChain } from './chain';
+import { combinePnl, walletUrl, type CombinedPnl } from './wallet-api';
 import { auth } from './auth';
 import { V1, type RunsOn } from './members';
 import type { Callout } from './callouts';
 
 /**
- * Profile data. Members, follows, suggestions and callouts come from the API's /v1 routes; positions
- * and PnL from /wallets/:w/pnl. Every hook degrades to `unavailable` while an endpoint is
- * missing or off, and the page shows an empty state.
+ * Profile data. Members, follows, suggestions and callouts come from the home API's /v1 routes; positions,
+ * trades and PnL from /wallets/:w/... on the API of the chain they happened on (each chain's indexer has its own),
+ * and useCombinedPnl adds the chains up. Every hook degrades to `unavailable` while an endpoint is missing or off,
+ * and the page shows an empty state.
  */
 
 export interface ProfileMember {
@@ -124,15 +125,54 @@ export function useProfileMember(ref: string | null, tick = 0): Loadable<Profile
   return useJson(ref ? `${V1}/members/${encodeURIComponent(ref)}` : null, (b) => (b as { member?: ProfileMember }).member ?? null, { tick });
 }
 
-export function useWalletPnl(wallet: string | null, tick = 0): Loadable<{ summary: PnlSummary | null; positions: Position[] }> {
+/** A wallet's PnL summary and positions on one chain. */
+export function useWalletPnl(wallet: string | null, chain: WebChain, tick = 0): Loadable<{ summary: PnlSummary | null; positions: Position[] }> {
   return useJson(
-    wallet ? `${HOME_API_URL}/wallets/${wallet.toLowerCase()}/pnl` : null,
+    wallet ? walletUrl(chain, wallet, '/pnl') : null,
     (b) => {
       const body = b as { summary?: PnlSummary | null; positions?: Position[] };
       return Array.isArray(body.positions) ? { summary: body.summary ?? null, positions: body.positions } : null;
     },
     { refreshMs: 30_000, tick },
   );
+}
+
+/**
+ * A wallet's all-time PnL over every live chain, with each chain's share. A chain whose API fails is left out
+ * (listed in `missing`) and the rest still show; `unavailable` only when no chain answered.
+ */
+export function useCombinedPnl(wallet: string | null, tick = 0): Loadable<CombinedPnl> {
+  const [v, setV] = useState<Loadable<CombinedPnl>>({ state: 'loading' });
+  const w = wallet?.toLowerCase() ?? null;
+  useEffect(() => {
+    if (!w) return setV({ state: 'unavailable' });
+    let live = true;
+    const ctl = new AbortController();
+    const run = async () => {
+      const inputs = await Promise.all(
+        LIVE_CHAINS.map(async (c) => {
+          try {
+            const r = await fetch(walletUrl(c, w, '/pnl'), { signal: ctl.signal });
+            const body = await readJson<{ summary?: PnlSummary | null; positions?: Position[] }>(r);
+            return { chain: c.slug, body: body && Array.isArray(body.positions) ? { summary: body.summary ?? null, positions: body.positions } : null };
+          } catch {
+            return { chain: c.slug, body: null };
+          }
+        }),
+      );
+      if (!live) return;
+      const out = combinePnl(inputs);
+      setV((p) => (out ? { state: 'ready', data: out } : p.state === 'ready' ? p : { state: 'unavailable' }));
+    };
+    void run();
+    const id = setInterval(run, 30_000);
+    return () => {
+      live = false;
+      ctl.abort();
+      clearInterval(id);
+    };
+  }, [w, tick]);
+  return v;
 }
 
 export type PnlRange = '24h' | '7d' | '30d' | 'all';
@@ -146,9 +186,9 @@ export interface PnlHistory {
   points: { t: number; pnl: number }[];
 }
 
-export function usePnlHistory(wallet: string | null, range: PnlRange): Loadable<PnlHistory> {
+export function usePnlHistory(wallet: string | null, chain: WebChain, range: PnlRange): Loadable<PnlHistory> {
   return useJson(
-    wallet ? `${HOME_API_URL}/wallets/${wallet.toLowerCase()}/pnl/history?range=${range}` : null,
+    wallet ? walletUrl(chain, wallet, `/pnl/history?range=${range}`) : null,
     (b) => (Array.isArray((b as PnlHistory).points) ? (b as PnlHistory) : null),
     { refreshMs: 30_000 },
   );
@@ -169,9 +209,9 @@ export interface WalletTrade {
   realizedUsd: number | null;
 }
 
-export function useWalletTrades(wallet: string | null): Loadable<WalletTrade[]> {
+export function useWalletTrades(wallet: string | null, chain: WebChain): Loadable<WalletTrade[]> {
   return useJson(
-    wallet ? `${HOME_API_URL}/wallets/${wallet.toLowerCase()}/trades?limit=200` : null,
+    wallet ? walletUrl(chain, wallet, '/trades?limit=200') : null,
     (b) => (b as { trades?: WalletTrade[] }).trades ?? null,
     { refreshMs: 30_000 },
   );
@@ -296,69 +336,67 @@ export async function uploadImage(kind: 'avatar' | 'banner', file: File): Promis
   }
 }
 
-/* ------------------------------------------------------------------ ETH price */
+/* ------------------------------------------------------------------ native price */
 
 type EthQuote = { usd: number; change24h: number | null };
-let ethCache: { at: number; q: EthQuote } | null = null;
-let ethInflight: Promise<EthQuote | null> | null = null;
+const ethCache = new Map<string, { at: number; q: EthQuote }>();
+const ethInflight = new Map<string, Promise<EthQuote | null>>();
 const WETH = '0x0bd7d308f8e1639fab988df18a8011f41eacad73';
 type DsPairs = {
   pairs?: { chainId: string; baseToken: { address: string }; priceUsd?: string; liquidity?: { usd?: number }; priceChange?: { h24?: number } }[];
 };
 
-function loadEth(): Promise<EthQuote | null> {
-  if (ethCache && Date.now() - ethCache.at < 60_000) return Promise.resolve(ethCache.q);
+function fetchNative(chain: WebChain): Promise<EthQuote | null> {
   // Other chains (Elysium): the indexer's own native/USD price (GET /chain), read on-chain from its pools.
-  if (CHAIN.slug !== 'robinhood') {
-    ethInflight ??= fetch(`${API_URL}/chain`)
+  if (chain.slug !== 'robinhood')
+    return fetch(`${chain.apiUrl}/chain`)
       .then((r) => (r.ok ? (r.json() as Promise<{ native?: { usd?: number | null } }>) : null))
-      .then((b) => {
-        const usd = b?.native?.usd;
-        if (!usd) return null;
-        const q = { usd, change24h: null };
-        ethCache = { at: Date.now(), q };
-        return q;
-      })
-      .catch(() => null)
-      .finally(() => {
-        ethInflight = null;
-      });
-    return ethInflight;
-  }
-  ethInflight ??= fetch(`https://api.dexscreener.com/latest/dex/tokens/${WETH}`)
+      .then((b) => (b?.native?.usd ? { usd: b.native.usd, change24h: null } : null));
+  return fetch(`https://api.dexscreener.com/latest/dex/tokens/${WETH}`)
     .then((r) => (r.ok ? (r.json() as Promise<DsPairs>) : null))
     .then((b) => {
       const pairs = (b?.pairs ?? []).filter((p) => p.chainId === 'robinhood' && p.baseToken.address.toLowerCase() === WETH && p.priceUsd);
       pairs.sort((a, c) => (c.liquidity?.usd ?? 0) - (a.liquidity?.usd ?? 0));
       const top = pairs[0];
-      if (!top?.priceUsd) return null;
-      const q = { usd: Number(top.priceUsd), change24h: top.priceChange?.h24 ?? null };
-      ethCache = { at: Date.now(), q };
-      return q;
-    })
-    .catch(() => null)
-    .finally(() => {
-      ethInflight = null;
+      return top?.priceUsd ? { usd: Number(top.priceUsd), change24h: top.priceChange?.h24 ?? null } : null;
     });
-  return ethInflight;
+}
+
+function loadEth(chain: WebChain): Promise<EthQuote | null> {
+  const hit = ethCache.get(chain.slug);
+  if (hit && Date.now() - hit.at < 60_000) return Promise.resolve(hit.q);
+  let p = ethInflight.get(chain.slug);
+  if (!p) {
+    p = fetchNative(chain)
+      .then((q) => {
+        if (q) ethCache.set(chain.slug, { at: Date.now(), q });
+        return q;
+      })
+      .catch(() => null)
+      .finally(() => ethInflight.delete(chain.slug));
+    ethInflight.set(chain.slug, p);
+  }
+  return p;
 }
 
 /**
- * ETH/USD and its 24h change. The Rushr API doesn't expose one yet, so this
- * reads the deepest WETH pool on DexScreener (already allowed by the CSP), cached for a minute.
+ * A chain's native token in USD (ETH, HYPE) and its 24h change, cached for a minute: ETH from the deepest WETH
+ * pool on DexScreener (already allowed by the CSP), other chains from their indexer's GET /chain. Defaults to this
+ * page load's chain.
  */
-export function useEthQuote(): EthQuote | null {
-  const [q, setQ] = useState<EthQuote | null>(ethCache?.q ?? null);
+export function useEthQuote(chain: WebChain = CHAIN): EthQuote | null {
+  const [q, setQ] = useState<EthQuote | null>(ethCache.get(chain.slug)?.q ?? null);
   useEffect(() => {
     let live = true;
-    void loadEth().then((v) => v && live && setQ(v));
+    setQ(ethCache.get(chain.slug)?.q ?? null);
+    void loadEth(chain).then((v) => v && live && setQ(v));
     return () => {
       live = false;
     };
-  }, []);
+  }, [chain]);
   return q;
 }
 
-export function useEthUsd(): number | null {
-  return useEthQuote()?.usd ?? null;
+export function useEthUsd(chain: WebChain = CHAIN): number | null {
+  return useEthQuote(chain)?.usd ?? null;
 }

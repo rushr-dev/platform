@@ -74,3 +74,89 @@ export function elysiumPeakSince(address: string, since: Date): Promise<number |
   if (peakCache.size > 2_000) peakCache.delete(peakCache.keys().next().value!);
   return v;
 }
+
+/** One call to score: the token and when it was posted. */
+export interface ElysiumCallRef {
+  token: string;
+  since: Date;
+}
+
+/** A scored call's market data: price now and the highest high since the call (null when unknown). */
+export interface ElysiumCallMarks {
+  symbol: string | null;
+  now: number | null;
+  peak: number | null;
+}
+
+type Candle = { time: number; high: number };
+const seriesCache = new Map<string, { at: number; v: Promise<Candle[] | null> }>();
+/** The API keeps a week of 1-minute candles; older calls read hourly candles (kept since launch, up to two years). */
+const MINUTE_WINDOW_H = 24 * 7;
+const HOUR_WINDOW_H = 24 * 730;
+const CONCURRENCY = 6;
+
+function candles(token: string, interval: '1m' | '1h', hours: number): Promise<Candle[] | null> {
+  const key = `${token}:${interval}:${hours}`;
+  const hit = seriesCache.get(key);
+  if (hit && Date.now() - hit.at < TTL_MS * 4) return hit.v;
+  const v = getJson<{ candles?: { time?: number; t?: number; high?: number | string; h?: number | string }[] }>(
+    `/tokens/${token}/candles?interval=${interval}&hours=${hours}`,
+  ).then((b) =>
+    b?.candles
+      ? b.candles.map((k) => ({ time: Number(k.time ?? k.t), high: Number(k.high ?? k.h) })).filter((k) => Number.isFinite(k.time) && Number.isFinite(k.high))
+      : null,
+  );
+  seriesCache.set(key, { at: Date.now(), v });
+  if (seriesCache.size > 2_000) seriesCache.delete(seriesCache.keys().next().value!);
+  return v;
+}
+
+/** Highest high among candles starting at or after `fromSec`; null when there are none. */
+export function maxHighSince(series: Candle[] | null, fromSec: number): number | null {
+  let peak: number | null = null;
+  for (const k of series ?? []) if (k.time >= fromSec && (peak == null || k.high > peak)) peak = k.high;
+  return peak;
+}
+
+/** Run `fn` over `items`, at most `n` at a time. */
+async function pool<T>(items: T[], n: number, fn: (x: T) => Promise<void>) {
+  let i = 0;
+  await Promise.all(Array.from({ length: Math.min(n, items.length) }, async () => {
+    while (i < items.length) await fn(items[i++]!);
+  }));
+}
+
+/**
+ * Price now and peak since posting for many Elysium calls at once (a member's call record), with one token read and
+ * at most two candle reads per distinct token however many calls point at it: 1-minute candles covering the calls
+ * from the last week (the same peak the home chain uses), hourly candles for older ones (counted from the first
+ * whole hour after the call, so a pre-call high never counts). Cached like the rest of this module; a token the API
+ * can't answer for reads as null, never as a wrong number. Keys are `${token}:${since ms}`, see `callKey`.
+ */
+export async function elysiumCallMarks(calls: ElysiumCallRef[], nowMs = Date.now()): Promise<Map<string, ElysiumCallMarks>> {
+  const byToken = new Map<string, ElysiumCallRef[]>();
+  for (const c of calls) {
+    const t = c.token.toLowerCase();
+    byToken.set(t, [...(byToken.get(t) ?? []), c]);
+  }
+  const out = new Map<string, ElysiumCallMarks>();
+  await pool([...byToken], CONCURRENCY, async ([token, refs]) => {
+    const recent = refs.filter((r) => nowMs - r.since.getTime() < (MINUTE_WINDOW_H - 1) * 3_600_000);
+    const old = refs.filter((r) => !recent.includes(r));
+    const hoursFor = (rs: ElysiumCallRef[], cap: number) =>
+      Math.min(Math.max(Math.ceil((nowMs - Math.min(...rs.map((r) => r.since.getTime()))) / 3_600_000) + 1, 1), cap);
+    const [card, minute, hourly] = await Promise.all([
+      elysiumToken(token),
+      recent.length ? candles(token, '1m', hoursFor(recent, MINUTE_WINDOW_H)) : null,
+      old.length ? candles(token, '1h', hoursFor(old, HOUR_WINDOW_H)) : null,
+    ]);
+    for (const r of refs) {
+      const ms = r.since.getTime();
+      const peak = recent.includes(r) ? maxHighSince(minute, Math.floor(ms / 60_000) * 60) : maxHighSince(hourly, Math.ceil(ms / 3_600_000) * 3_600);
+      out.set(callKey(token, r.since), { symbol: card?.symbol ?? null, now: card?.priceUsd ?? null, peak });
+    }
+  });
+  return out;
+}
+
+export const callKey = (token: string, since: Date) => `${token.toLowerCase()}:${since.getTime()}`;

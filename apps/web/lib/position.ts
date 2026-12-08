@@ -1,13 +1,15 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { HOME_API_URL } from './api';
+import { CHAIN, type WebChain } from './chain';
+import { walletUrl } from './wallet-api';
 import type { Tx } from './trades';
 
 /**
  * A wallet's live position in one token, for the token page (trade panel numbers, chart markers).
  *
- * - Server truth: the API's `GET /wallets/:w/positions/:token` (position + that wallet's trades).
+ * - Server truth: `GET /wallets/:w/positions/:token` (position + that wallet's trades) on the token's chain's API
+ *   (default: this page load's chain, which is the chain the token page shows).
  * - Price: recomputed on every price tick the page passes in, so value and PnL move with the chart.
  * - Own trades: the `rushr:trade` event (from components/trade/use-quick-trade.ts) applies a trade optimistically the
  *   moment its hash is final; on `confirmed` the position is refetched until the indexer has the
@@ -121,6 +123,7 @@ export function usePosition({
   priceUsd,
   ethUsd,
   feed,
+  chain = CHAIN,
 }: {
   wallet: string | null;
   token: string;
@@ -129,6 +132,8 @@ export function usePosition({
   ethUsd: number | null;
   /** The page's live trade list (newest first). */
   feed: Tx[] | null;
+  /** The token's chain. */
+  chain?: WebChain;
 }): LivePosition {
   const w = wallet?.toLowerCase() ?? null;
   const t = token.toLowerCase();
@@ -136,12 +141,12 @@ export function usePosition({
   const [tick, setTick] = useState(0);
   const [pending, setPending] = useState<Pending[]>([]);
   const timers = useRef<ReturnType<typeof setTimeout>[]>([]);
-  const key = w ? `${w}:${t}` : null;
+  const key = w ? `${chain.slug}:${w}:${t}` : null;
 
   // Server read; `tick` forces a fresh one (the query busts the 10s edge cache).
   useEffect(() => {
     if (!w) return setServer(null);
-    const k = `${w}:${t}`;
+    const k = `${chain.slug}:${w}:${t}`;
     const cacheKey = `rushr.position.${k}`;
     // Paint the last answer for this wallet and token at once (this tab only); the fetch replaces it.
     if (tick === 0)
@@ -152,7 +157,7 @@ export function usePosition({
         // storage unavailable
       }
     const ctl = new AbortController();
-    fetch(`${HOME_API_URL}/wallets/${w}/positions/${t}${tick ? `?r=${tick}` : ''}`, { signal: ctl.signal })
+    fetch(walletUrl(chain, w, `/positions/${t}${tick ? `?r=${tick}` : ''}`), { signal: ctl.signal })
       .then(async (r) => {
         if (r.status === 404) return { position: null, trades: [] };
         if (!r.ok) throw new Error(String(r.status));
@@ -169,7 +174,7 @@ export function usePosition({
       })
       .catch(() => undefined);
     return () => ctl.abort();
-  }, [w, t, tick]);
+  }, [w, t, tick, chain]);
 
   // Backstop: refresh every 60s while the page is open.
   useEffect(() => {

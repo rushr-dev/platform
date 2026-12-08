@@ -2,50 +2,58 @@
 
 import { useEffect, useState } from 'react';
 import { createPublicClient, erc20Abi, type Address } from 'viem';
-import { TRADE_ADDRESSES, viemChainOf } from '@rushr/trade';
-import { TRADE_CHAIN_ID } from './trade-chain';
+import { TRADE_ADDRESSES, tradeChainOf, viemChainOf } from '@rushr/trade';
+import './trade-chain';
+import { CHAIN, type ChainSlug, type WebChain } from './chain';
 import { rpcTransport } from './rpc';
 
 /**
- * Wallet balances on this page load's chain, read through our Alchemy proxy (lib/rpc.ts). The same client serves
- * quotes, simulations and sends in the trade code. `eth` is the native balance (ETH, HYPE) and `usdg` the chain's
- * stablecoin (USDG, USDC).
+ * Wallet balances, read through our Alchemy proxy (lib/rpc.ts). Every read takes a chain and defaults to this page
+ * load's chain (the cookie's), whose client also serves quotes, simulations and sends in the trade code. Views of a
+ * wallet on another chain (the profile's chain tab) pass that chain, so the RPC and the token list always agree.
+ * `eth` is the native balance (ETH, HYPE) and `usdg` the chain's stablecoin (USDG, USDC).
  */
 
-/** The chain's main stablecoin (USDG on Robinhood Chain, USDC on Elysium). Read after lib/trade-chain set the chain. */
+/** The page chain's main stablecoin (USDG on Robinhood Chain, USDC on Elysium). Read after lib/trade-chain set the chain. */
 export const USDG: Address = TRADE_ADDRESSES.usdg;
+/** A chain's main stablecoin. */
+export const stableOf = (chain: WebChain): Address => tradeChainOf(chain.id).usdg;
 const REFRESH_MS = 15_000;
 
-let client: ReturnType<typeof createPublicClient> | null = null;
-export const publicClient = () => (client ??= createPublicClient({ chain: viemChainOf(TRADE_CHAIN_ID), transport: rpcTransport(), batch: { multicall: true } }));
+const clients = new Map<ChainSlug, ReturnType<typeof createPublicClient>>();
+/** A chain's public client (default: this page load's chain). */
+export const publicClient = (chain: WebChain = CHAIN) => {
+  let c = clients.get(chain.slug);
+  if (!c) clients.set(chain.slug, (c = createPublicClient({ chain: viemChainOf(chain.id), transport: rpcTransport(chain.slug), batch: { multicall: true } })));
+  return c;
+};
 
 export interface Balances {
   eth: bigint;
   usdg: bigint;
 }
 
-export async function readBalances(address: Address): Promise<Balances> {
-  const c = publicClient();
+export async function readBalances(address: Address, chain: WebChain = CHAIN): Promise<Balances> {
+  const c = publicClient(chain);
   const [eth, usdg] = await Promise.all([
     c.getBalance({ address }),
-    c.readContract({ address: USDG, abi: erc20Abi, functionName: 'balanceOf', args: [address] }),
+    c.readContract({ address: stableOf(chain), abi: erc20Abi, functionName: 'balanceOf', args: [address] }),
   ]);
   return { eth, usdg };
 }
 
 /** Balances for an address, refreshed every 15s while mounted; `refresh()` re-reads now (after a trade). */
-export function useBalances(address: Address | null) {
+export function useBalances(address: Address | null, chain: WebChain = CHAIN) {
   const [balances, setBalances] = useState<Balances | null>(null);
   const [error, setError] = useState(false);
   const [tick, setTick] = useState(0);
+  // Another wallet or chain starts from "unknown", never the previous answer.
+  useEffect(() => setBalances(null), [address, chain.slug]);
   useEffect(() => {
-    if (!address) {
-      setBalances(null);
-      return;
-    }
+    if (!address) return;
     let live = true;
     const run = () =>
-      readBalances(address)
+      readBalances(address, chain)
         .then((b) => {
           if (!live) return;
           setBalances(b);
@@ -58,7 +66,7 @@ export function useBalances(address: Address | null) {
       live = false;
       clearInterval(id);
     };
-  }, [address, tick]);
+  }, [address, chain.slug, tick]);
   return { balances, error, refresh: () => setTick((t) => t + 1) };
 }
 

@@ -1,10 +1,13 @@
-// What the share cards read: the member by handle, then their position or PnL from the public API.
+// What the share cards read: the member by handle (home API), then their position or PnL from each live chain's API.
+// A member's PnL card adds up every chain (lib/wallet-api.ts); a chain whose API fails is left out.
 import { HOME_API_URL } from '@/lib/api';
+import { LIVE_CHAINS } from '@/lib/chain';
+import { combinePnl, mergeHistories, walletUrl, type HistoryLike, type PnlTotals } from '@/lib/wallet-api';
 import type { CardMember } from './render';
 
-const get = async <T,>(path: string): Promise<T | null> => {
+const get = async <T,>(path: string, base = HOME_API_URL): Promise<T | null> => {
   try {
-    const res = await fetch(`${HOME_API_URL}${path}`, { signal: AbortSignal.timeout(6_000) });
+    const res = await fetch(`${base}${path}`, { signal: AbortSignal.timeout(6_000) });
     return res.ok ? ((await res.json()) as T) : null;
   } catch {
     return null;
@@ -31,13 +34,25 @@ export interface CardPosition {
   last_trade_at: string | null;
 }
 
-export const cardPosition = (wallet: string, token: string) =>
-  get<{ position?: CardPosition }>(`/wallets/${wallet}/positions/${token}`).then((b) => b?.position ?? null);
+/** The position on whichever live chain has it (Robinhood Chain first). */
+export async function cardPosition(wallet: string, token: string): Promise<CardPosition | null> {
+  const all = await Promise.all(LIVE_CHAINS.map((c) => get<{ position?: CardPosition | null }>('', walletUrl(c, wallet, `/positions/${token}`))));
+  return all.map((b) => b?.position ?? null).find((p) => p != null) ?? null;
+}
 
-export const cardPnl = (wallet: string) =>
-  get<{ summary?: { win_rate: number | null; trades: number | null; best_trade_usd: number | null; realized_usd: number | null } | null }>(`/wallets/${wallet}/pnl?limit=1`).then(
-    (b) => b?.summary ?? null,
+/** The PnL summary over every live chain. */
+export async function cardPnl(wallet: string): Promise<PnlTotals | null> {
+  const inputs = await Promise.all(
+    LIVE_CHAINS.map(async (c) => {
+      const b = await get<{ summary?: PnlTotals | null; positions?: { realized_usd: number; unrealized_usd: number }[] }>('', walletUrl(c, wallet, '/pnl'));
+      return { chain: c.slug, body: b && Array.isArray(b.positions) ? { summary: b.summary ?? null, positions: b.positions } : null };
+    }),
   );
+  return combinePnl(inputs)?.summary ?? null;
+}
 
-export const cardHistory = (wallet: string, range: string) =>
-  get<{ realizedUsd: number; points: { t: number; pnl: number }[] }>(`/wallets/${wallet}/pnl/history?range=${range}`);
+/** Cumulative realized PnL in a range, every live chain's sells on one line. */
+export async function cardHistory(wallet: string, range: string): Promise<HistoryLike | null> {
+  const all = await Promise.all(LIVE_CHAINS.map((c) => get<HistoryLike>('', walletUrl(c, wallet, `/pnl/history?range=${range}`))));
+  return mergeHistories(all.map((h) => (h && Array.isArray(h.points) ? h : null)));
+}
