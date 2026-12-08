@@ -215,6 +215,12 @@ export class Backfiller extends DurableObject<Env> {
     return { checked: pairs.length, changed, next: pairs.length === max && last ? `${last.wallet}|${last.token}` : null };
   }
 
+  /** Pause a running rebuild (it resumes from its cursor on the next /admin/positions/rebuild). */
+  async stopPositions(): Promise<{ running: false }> {
+    await this.ctx.storage.put('positionsRunning', false);
+    return { running: false };
+  }
+
   async positionsStatus() {
     const { sql } = this.init();
     const rows = await sql<{ key: string; value: unknown }[]>`select key, value from indexer_state where key in ('positions_from', 'positions_cursor')`;

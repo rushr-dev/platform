@@ -405,6 +405,7 @@ app.post('/admin/curves/refresh', async (c) => {
 // Wallet positions: rebuild from all swaps (once, after migration 0006), then live keeps them current.
 app.post('/admin/positions/rebuild', async (c) => c.json(await positionsJob(c.env).rebuildPositions()));
 app.get('/admin/positions', async (c) => c.json(await positionsJob(c.env).positionsStatus()));
+app.post('/admin/positions/stop', async (c) => c.json(await positionsJob(c.env).stopPositions()));
 // Recompute positions that disagree with their swaps (and, with ?since=<block>, every pair traded after it).
 app.post('/admin/positions/reconcile', async (c) =>
   c.json(await positionsJob(c.env).reconcilePositions(c.req.query('since') ?? undefined, Number(c.req.query('max') ?? 2000), c.req.query('after') ?? undefined)));
