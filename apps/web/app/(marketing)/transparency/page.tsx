@@ -52,6 +52,17 @@ const TX = (h: string) => `https://robin.etherscan.io/tx/${h}`;
 /** Every $RUSHR burn so far, newest first. Each one is a plain transfer to 0x…dEaD; amounts are from the transactions. */
 const BURNS: { date: string; title: string; amount: string; note: string; txs: [string, string][] }[] = [
   {
+    date: '9 Dec 2026',
+    title: 'Creator-tax buyback #4',
+    amount: '5,553,724',
+    note: 'The fifth creator-tax claim paid 0.437882 ETH. 0.0876 ETH of it (20%) bought $RUSHR and burned all of it. The creator-tax 20% now alternates every week: a burn one week, locked liquidity the next.',
+    txs: [
+      ['Claim', '0x0b796483102b1fbeff20150216a0fbd1d0cd0a11002bdef120c9ad373f158298'],
+      ['Buy', '0xce35fffbeabd3cd18d8479bcc784ffde5bcb54bc80b4bf34327d8c53ccd6e879'],
+      ['Burn', '0x035710eb6f6ed8f893d95c3affcadde44c37974f94e007a001fc3ae77c895081'],
+    ],
+  },
+  {
     date: '25 Nov 2026',
     title: 'Creator-tax buyback #3',
     amount: '3,509,666',
@@ -108,7 +119,7 @@ const BURNS: { date: string; title: string; amount: string; note: string; txs: [
 ];
 
 /**
- * Creator-tax liquidity locks, newest first (since 2 Dec 2026 the creator-tax 20% goes here instead of a burn): half buys
+ * Creator-tax liquidity locks, newest first (since 2 Dec 2026 the creator-tax 20% alternates weekly between a burn and a lock): half buys
  * $RUSHR, both halves go into the $RUSHR v4 pool as a full-range position, and the position NFT is sent to 0x…dEaD.
  * Amounts are from the transactions: ETH is the dev wallet's balance drop in the add-liquidity transaction, less gas.
  */
@@ -429,8 +440,8 @@ export default async function TransparencyPage() {
                 Since 25 November 2026. Fees paid before then were split 25% burn, 25% Season 0 rewards, 50% team.
               </p>
               <p className="mt-2 text-sm text-muted">
-                20% of the $RUSHR creator tax also goes back into $RUSHR: bought back and burned until 25 November 2026, and since 2
-                December added to the $RUSHR pool as liquidity nobody can remove. Details in the whitepaper:{' '}
+                20% of the $RUSHR creator tax also goes back into $RUSHR. Since December it alternates every week: one week it buys back
+                and burns $RUSHR, the next it adds to the $RUSHR pool as liquidity nobody can remove. Details in the whitepaper:{' '}
                 <Link href="/whitepaper#fees" className="text-ink underline underline-offset-2">Fees</Link> and{' '}
                 <Link href="/whitepaper#buyback-burn-and-season-prizes" className="text-ink underline underline-offset-2">
                   Buyback, burn and season prizes
@@ -448,9 +459,10 @@ export default async function TransparencyPage() {
                 </p>
                 <p className="mt-3">
                   <span className="font-semibold text-brand-deep">20%</span> of everything claimed goes back into $RUSHR, from the dev
-                  wallet that claims it, and is listed below with its transactions. The first three claims bought $RUSHR and burned it. Since 2
-                  December it locks liquidity instead: half buys $RUSHR, both halves go into the $RUSHR pool across the full price range, and
-                  the position is sent to 0x…dEaD, so it can never be withdrawn. The pool pays liquidity providers no swap fee, so the locked
+                  wallet that claims it, and is listed below with its transactions. The first three claims bought $RUSHR and burned it. Since
+                  December it alternates every week between a burn and a liquidity lock. A burn buys $RUSHR and sends it to 0x…dEaD. A lock
+                  buys $RUSHR with half, puts both halves into the $RUSHR pool across the full price range, and sends the position to
+                  0x…dEaD, so it can never be withdrawn. The pool pays liquidity providers no swap fee, so the locked
                   position earns nothing for anyone; it only makes the market deeper.
                 </p>
                 <p className="mt-3">
@@ -509,8 +521,8 @@ export default async function TransparencyPage() {
             <Section id="buybacks" title="Buybacks & burns">
               <div className="rounded-xl border border-line bg-surface p-5 md:p-6">
                 <div className="font-mono text-[11px] uppercase tracking-[0.14em] text-muted">Total burned</div>
-                <div className="mt-2 font-mono text-3xl font-semibold tabular-nums tracking-tight text-brand-deep md:text-4xl">145,285,284 $RUSHR</div>
-                <div className="mt-1 text-sm text-muted">14.5% of the 1,000,000,000 supply, sent to 0x…dEaD and gone for good.</div>
+                <div className="mt-2 font-mono text-3xl font-semibold tabular-nums tracking-tight text-brand-deep md:text-4xl">150,839,008 $RUSHR</div>
+                <div className="mt-1 text-sm text-muted">15.1% of the 1,000,000,000 supply, sent to 0x…dEaD and gone for good.</div>
               </div>
               <ol className="mt-3 divide-y divide-line rounded-xl border border-line bg-surface">
                 {BURNS.map((b) => (
