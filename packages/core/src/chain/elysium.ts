@@ -114,6 +114,7 @@ export const ELYSIUM: ChainConfig = {
   infraAddresses: [
     '0xe2e105d3f7209a9da11f83ccf3e7398a753823f1', // v4 PoolManager
     '0x1d1c51b9d07fd27d36412a2b66cc23d19eb3e518', // v4 Positions NFT
+    '0xa13f7611115752deb2b13813bdde16a5073e4b45', // Uniswap Universal Router v2.1.2 (Rushr's Elysium router): never the trader
     '0x000000000022d473030f116ddee9f6b43ac78ba3', // Permit2
     '0x4337084d9e255ff0702461cf8895ce9e3b5ff108', // ERC-4337 EntryPoint (smart-wallet trades arrive through it)
     '0x8f10b468b06c6fd214b65f87778827f7d113f996', // FOMO router (same address as on Robinhood Chain)

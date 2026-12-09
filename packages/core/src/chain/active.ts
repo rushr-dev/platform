@@ -64,7 +64,17 @@ export function chainKit(chain: ChainConfig = active): ChainKit {
     nativeLike: new Set([NATIVE, lc(chain.wrappedNative)]),
     coreQuotes: new Set([NATIVE, lc(chain.wrappedNative), lc(chain.stable.address)]),
     quoteSet: new Set([...chain.priceQuotes.map(lc), ...(chain.features.stocks ? Object.values(STOCK_QUOTES).map(lc) : [])]),
-    infra: new Set(chain.infraAddresses.map(lc)),
+    // The chain's own Uniswap plumbing is always infra, so a router can never be credited as a trader even
+    // if a chain config forgets to list it (Elysium's Universal Router was missing until 9 Dec 2026).
+    infra: new Set(
+      [
+        ...chain.infraAddresses,
+        ...chain.uniswap.v4.poolManagers,
+        chain.uniswap.v4.positionManager,
+        chain.uniswap.v4.universalRouter,
+        chain.uniswap.permit2,
+      ].filter((a): a is Address => !!a).map(lc),
+    ),
     burn: new Set(chain.burnAddresses.map(lc)),
     poolManagers: new Set(chain.uniswap.v4.poolManagers.map(lc)),
     launchers: new Map(chain.launchpads.filter((l) => l.launcher).map((l) => [lc(l.launcher!), l.id] as const)),
