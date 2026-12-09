@@ -102,7 +102,11 @@ export async function tokenAggs(sql: Sql, window: { from: Date; to: Date }, memb
         select 1 from swaps c
         left join m cm on cm.wallet = c.trader
         left join wallets cw on cw.address = c.trader
-        where c.block = ms.block and c.pool = ms.pool and c.side <> ms.side and c.trader <> ms.trader
+        -- token + a time window first: swaps has an index on (token, time) but none on (block, pool), and without
+        -- it this check scanned the whole table (20M+ rows), which made an uncached board take 60-90s. Same block
+        -- means same timestamp and a pool has one token, so the result is unchanged.
+        where c.token = ms.token and c.time between ms.time - interval '1 minute' and ms.time + interval '1 minute'
+          and c.block = ms.block and c.pool = ms.pool and c.side <> ms.side and c.trader <> ms.trader
           and (cm.team = ms.team
             or (ms.funder is not null and (cw.first_funder = ms.funder or c.trader = ms.funder))
             or cw.first_funder = ms.trader))
