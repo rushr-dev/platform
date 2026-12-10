@@ -3,7 +3,7 @@ import { LegalPage, Part } from '@/components/landing/legal';
 
 export const metadata: Metadata = {
   title: 'Risk disclosure',
-  description: 'The risks of trading memecoins on Rushr, with your own wallet or through an AI agent. Beta draft.',
+  description: 'The risks of trading memecoins on Rushr, with your own wallet or through an AI agent.',
 };
 
 export default function Risk() {
@@ -68,10 +68,10 @@ export default function Risk() {
         </p>
       </Part>
 
-      <Part title="This is beta software">
+      <Part title="This is young software">
         <p>
-          Rushr is in beta. Features may break, data may be late or wrong, and leaderboards, profiles or balances shown in the
-          app may be reset. Always confirm what matters on a block explorer before acting on it.
+          Rushr is new software. Features may break, data may be late or wrong, and profiles or balances shown in the app may
+          lag the chain. Always confirm what matters on a block explorer before acting on it.
         </p>
       </Part>
 

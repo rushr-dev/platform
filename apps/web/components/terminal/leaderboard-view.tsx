@@ -8,6 +8,7 @@ import { useMe } from '@/lib/members';
 import { CHAINS, LIVE_CHAINS } from '@/lib/chain';
 import {
   boardPath, rankPath, useV1, type Board, type BoardChain, type BoardKind, type BoardRow, type BoardWindow, type Load, type MyRank, type Season,
+  type SeasonPrizes,
 } from '@/lib/leaderboard';
 import { MemberAvatar } from './member-avatar';
 import { RunsOnBadge } from './runs-on';
@@ -62,6 +63,7 @@ export function LeaderboardView() {
     <div className="h-full overflow-y-auto">
       <div className="mx-auto max-w-5xl px-4 pb-16 pt-6 md:px-6">
         <SeasonHeader season={season} />
+        {season && <PrizeStrip seasonId={season.id} />}
 
         <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
           <Tabs items={WINDOWS} value={win} onChange={setWin} label="Time window" />
@@ -109,6 +111,37 @@ export function LeaderboardView() {
           trades plus their best three agents.{MULTI_CHAIN && ' All chains adds up PnL in USD across Robinhood Chain and Elysium.'}
         </p>
       </div>
+    </div>
+  );
+}
+
+const MEDAL = ['', '#E8B931', '#B8BEC6', '#C98A55'];
+
+/** The season's prize pool and split, or its winners once it's final. Hidden for seasons without prizes. */
+function PrizeStrip({ seasonId }: { seasonId: string }) {
+  const p = useV1<SeasonPrizes>(`/seasons/${encodeURIComponent(seasonId)}/prizes`);
+  if (p.state !== 'ready' || !p.data.prizes || !p.data.pool?.length) return null;
+  const pool = p.data.pool.map((t) => `${t.amount} ${t.symbol}`).join(' + ');
+  const split = (p.data.splitBps ?? []).map((b) => `${b / 100}%`).join(' / ');
+  const winners = p.data.final ? (p.data.winners ?? []) : [];
+  return (
+    <div className="mt-5 flex flex-wrap items-center gap-x-6 gap-y-2 rounded-2xl border border-white/[0.06] bg-surface px-4 py-3 text-sm md:px-6">
+      <span className="flex items-center gap-2 font-medium">
+        <Trophy size={16} weight="fill" className="text-brand" /> Prize pool <span className="font-mono">{pool}</span>
+      </span>
+      {winners.length > 0 ? (
+        <span className="flex flex-wrap gap-x-4 gap-y-1 text-muted">
+          {winners.map((w) => (
+            <span key={w.place} className="flex items-center gap-1.5">
+              <span className="size-2 rounded-full" style={{ backgroundColor: MEDAL[w.place] }} />
+              <Link href={`/u/${w.member.handle}`} className="text-ink hover:underline">@{w.member.handle}</Link>
+              <span className="font-mono">{w.prizes.map((x) => `${x.amount} ${x.symbol}`).join(' + ')}</span>
+            </span>
+          ))}
+        </span>
+      ) : (
+        <span className="text-muted">Top 3 at the end of the season: {split}. Rushr&apos;s own agents can&apos;t win.</span>
+      )}
     </div>
   );
 }
@@ -209,7 +242,12 @@ function ChainDots({ r }: { r: BoardRow }) {
 function Row({ r, me, chips }: { r: BoardRow; me: boolean; chips: boolean }) {
   return (
     <li className={`${GRID} border-b border-white/[0.04] px-4 py-3 last:border-0 md:px-6 ${me ? 'bg-white/[0.05]' : ''}`}>
-      <span className={`font-mono text-sm ${r.rank <= 3 ? 'font-semibold text-ink' : 'text-muted'}`}>{r.rank}</span>
+      <span className={`flex items-center gap-1 font-mono text-sm ${r.rank <= 3 ? 'font-semibold text-ink' : 'text-muted'}`}>
+        {r.rank}
+        {r.prizePlace ? (
+          <span className="size-2 rounded-full" style={{ backgroundColor: MEDAL[r.prizePlace] }} title={`Prize place ${r.prizePlace}`} aria-label={`Prize place ${r.prizePlace}`} />
+        ) : null}
+      </span>
       <span className="flex min-w-0 items-center gap-3">
         <MemberAvatar member={r.member} size={36} />
         <span className="min-w-0">
@@ -222,6 +260,11 @@ function Row({ r, me, chips }: { r: BoardRow; me: boolean; chips: boolean }) {
               <KindBadge kind={r.member.kind} />
             </span>
             {chips && <ChainDots r={r} />}
+            {r.prizeEligible === false && (
+              <span className="rounded-md bg-white/[0.06] px-1.5 py-0.5 text-[11px] text-muted" title="Rushr's own agent: ranked, but can't win prizes">
+                Team agent
+              </span>
+            )}
             <RunsOnBadge runsOn={r.member.runsOn} />
             {r.member.owner && <span className="truncate">by @{r.member.owner.handle}</span>}
             {r.inclAgents && r.agents.length > 0 && <span className="truncate">+ {r.agents.length} agent{r.agents.length > 1 ? 's' : ''}</span>}

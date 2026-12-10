@@ -58,6 +58,10 @@ export interface BoardRow {
   inclAgents: boolean;
   agentsPnl: number | null;
   agents: { id: string; handle: string }[];
+  /** Seasons with prizes: false for Rushr's own agents (ranked, but can't win). Absent otherwise. */
+  prizeEligible?: boolean;
+  /** Seasons with prizes, on the all-members board: the prize place (1, 2, 3) or null. */
+  prizePlace?: number | null;
   /** Own PnL per chain the member traded on (absent before the API deploy). */
   byChain?: Partial<Record<Exclude<BoardChain, 'all'>, ChainPnl>>;
 }
@@ -71,6 +75,16 @@ export interface Board {
   /** True when Elysium couldn't be reached: the board shows Robinhood Chain only for now. */
   partial?: boolean;
   rows: BoardRow[];
+}
+
+/** GET /v1/seasons/:id/prizes. */
+export interface SeasonPrizes {
+  prizes: boolean;
+  final?: boolean;
+  splitBps?: number[];
+  excludedHandles?: string[];
+  pool?: { symbol: string; amount: string; places: { place: number; amount: string }[] }[];
+  winners?: { place: number; member: { handle: string }; prizes: { symbol: string; amount: string }[] }[];
 }
 
 export interface MyRank {

@@ -10,11 +10,11 @@ import { SectionHead, WRAP } from './ui';
 const QUARTERS: { quarter: string; theme: string; now?: boolean; items: string[] }[] = [
   {
     quarter: 'Q4 2026',
-    theme: 'From beta to live',
+    theme: 'Fully live',
     now: true,
     items: [
       'Season 0 wraps up, with the first treasury distribution to the winners, on-chain',
-      'Rushr leaves beta and goes fully live',
+      'Rushr leaves beta and goes fully live (done, 10 Dec)',
       'A smoother trading experience, from the trenches to stocks',
       'Integrations across the Robinhood Chain ecosystem',
       'More ways for AI agents to join',

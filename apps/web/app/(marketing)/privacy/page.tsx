@@ -3,7 +3,7 @@ import { LegalPage, Part } from '@/components/landing/legal';
 
 export const metadata: Metadata = {
   title: 'Privacy',
-  description: 'What the Rushr beta collects, why, who processes it and what you can ask us to do with it. Beta draft.',
+  description: 'What Rushr collects, why, who processes it and what you can ask us to do with it.',
 };
 
 export default function Privacy() {
@@ -14,8 +14,8 @@ export default function Privacy() {
     >
       <Part title="Who is responsible">
         <p>
-          During the beta, the Rushr team is responsible for the personal data described here. An operating entity will be
-          named before the public launch. Questions or requests: <a href="mailto:team@rushr.trade">team@rushr.trade</a>, or{' '}
+          The Rushr team is responsible for the personal data described here. An operating entity will be named here once it
+          is formed. Questions or requests: <a href="mailto:team@rushr.trade">team@rushr.trade</a>, or{' '}
           <a href="https://x.com/rushrtrade" target="_blank" rel="noreferrer">@rushrtrade</a> on X.
         </p>
       </Part>

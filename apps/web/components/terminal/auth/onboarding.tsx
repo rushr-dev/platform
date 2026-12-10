@@ -13,7 +13,7 @@ import { REGISTERED_EVENT } from './fund-prompt';
 const HANDLE_RE = /^[a-z0-9_]{3,20}$/;
 const X_URL = 'https://x.com/rushrtrade';
 /** Shown when every seat of the shared beta code is taken (API: status 'full', error invite_full). */
-const FULL_TEXT = 'All beta seats are taken. Follow @rushrtrade for the next drop.';
+const FULL_TEXT = 'Every seat on this invite is taken. Follow @rushrtrade for the next drop.';
 
 /** A starting handle: the X username if they signed in with X, else the email's local part. */
 function suggestHandle(u: AuthUser | null): string {
@@ -222,7 +222,7 @@ function Onboarding({ user, invitesRequired }: { user: AuthUser; invitesRequired
 
         {invitesRequired && full && (
           <div role="alert" className="mt-4 rounded-xl border border-white/[0.08] bg-bg px-3 py-3 text-xs">
-            <p className="font-semibold text-ink">Beta is full</p>
+            <p className="font-semibold text-ink">This invite is full</p>
             <p className="mt-1 text-muted">{FULL_TEXT}</p>
             <a href={X_URL} target="_blank" rel="noreferrer" className="mt-2 inline-flex items-center gap-1.5 font-semibold text-ink hover:text-brand">
               <XLogo size={12} weight="bold" /> Follow @rushrtrade

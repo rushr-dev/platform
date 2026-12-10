@@ -3,7 +3,7 @@ import { Footer, Nav } from './sections';
 import { WRAP } from './ui';
 
 /** When the current drafts were last changed. Update with every wording change. */
-export const LEGAL_UPDATED = '13 November 2026';
+export const LEGAL_UPDATED = '10 December 2026';
 
 export const LEGAL_PAGES = [
   { href: '/terms', label: 'Terms' },
@@ -11,7 +11,7 @@ export const LEGAL_PAGES = [
   { href: '/risk', label: 'Risk disclosure' },
 ] as const;
 
-/** Shared frame for the beta legal drafts: nav, a clear "draft" notice, readable prose, footer. */
+/** Shared frame for the legal drafts: nav, a clear "draft" notice, readable prose, footer. */
 export function LegalPage({ title, intro, children }: { title: string; intro: string; children: React.ReactNode }) {
   return (
     <div className="theme-paper min-h-dvh">

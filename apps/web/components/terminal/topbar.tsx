@@ -46,8 +46,6 @@ export function TopBar() {
         <Image src="/logo-mark.png" alt="" width={22} height={22} priority />
         {/* Phones show the mark alone: the top bar is tight there. */}
         <span className="hidden text-lg font-semibold tracking-[-0.04em] sm:inline">rushr</span>
-        {/* Same dashed chip as the landing's, in the dark theme. */}
-        <span className="hidden rounded-full border border-dashed border-white/20 px-1.5 py-px font-mono text-[9px] uppercase tracking-wider text-muted md:inline">Beta</span>
       </Link>
       <nav className="hidden items-center gap-1 text-sm md:flex">
         {NAV.map((n) => (

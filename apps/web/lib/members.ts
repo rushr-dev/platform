@@ -155,7 +155,7 @@ export function useMe(): MeResult | null {
 }
 
 const MESSAGES: Record<string, string> = {
-  invite_required: 'Rushr is invite-only during the beta. Enter your invite code.',
+  invite_required: 'An invite code is needed to join right now. Enter your invite code.',
   invite_used: 'That invite code has already been used.',
   handle_invalid: 'Handles are 3–20 characters: letters, numbers and _.',
   handle_reserved: 'That handle is reserved. Pick another.',

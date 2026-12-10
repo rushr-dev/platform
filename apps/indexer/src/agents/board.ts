@@ -9,6 +9,7 @@ import type { AgentsEnv } from './env';
 import { ELYSIUM_CHAIN_ID } from './elysium-market';
 import { expensiveRead, fail, flag, PRIVATE, publicCache, requireMember, type C, type Ctx } from './http';
 import { memberByRef } from './members';
+import { prizeEligible, prizeRules, seasonPool, type SeasonPrizeRules } from './season-prizes';
 
 interface Season {
   id: string;
@@ -154,6 +155,24 @@ async function present(sql: Sql, lb: Leaderboard, limit: number) {
   });
 }
 
+type PresentedRow = Awaited<ReturnType<typeof present>>[number];
+
+/**
+ * Season prize marks: `prizeEligible` on every row of a season with prizes, and `prizePlace` on the top eligible rows
+ * with a positive score, on the board prizes are decided by (all members, all chains).
+ */
+function withPrizes<T extends Pick<PresentedRow, 'member' | 'score'>>(
+  rows: T[], rules: SeasonPrizeRules | null, decides: boolean,
+): (T & { prizeEligible?: boolean; prizePlace?: number | null })[] {
+  if (!rules) return rows;
+  let place = 0;
+  return rows.map((r) => {
+    const eligible = prizeEligible(rules, r.member.handle);
+    const wins = decides && eligible && (r.score ?? 0) > 0 && place < rules.splitBps.length;
+    return { ...r, prizeEligible: eligible, prizePlace: wins ? ++place : null };
+  });
+}
+
 export const leaderboard = new Hono<Ctx>();
 leaderboard.use('/leaderboard', flag('LEADERBOARD_ENABLED', 'The leaderboard'));
 leaderboard.use('/members/:ref/rank', flag('LEADERBOARD_ENABLED', 'The leaderboard'));
@@ -177,14 +196,16 @@ leaderboard.get('/leaderboard', async (c) => {
     const frozen = await sql<{ data: unknown }[]>`
       select data from season_standings where season_id = ${r.season.id} and board = ${kind} order by rank limit ${limit}`;
     if (frozen.length) {
-      return c.json({ window: r.window, chain, season: seasonOut(r.season), from: r.from, to: r.to, final: true, partial: false, rows: frozen.map((f) => f.data) }, 200, publicCache(300));
+      const rows = withPrizes(frozen.map((f) => f.data as PresentedRow), prizeRules(r.season.id), kind === 'all');
+      return c.json({ window: r.window, chain, season: seasonOut(r.season), from: r.from, to: r.to, final: true, partial: false, rows }, 200, publicCache(300));
     }
   }
   const lb = await computeBoard(sql, r, kind, chain, c.env);
   return c.json(
     {
       window: r.window, chain, season: r.season ? seasonOut(r.season) : null, from: r.from, to: r.to, final: false, partial: lb.partial,
-      updatedAt: new Date(), rows: await present(sql, lb, limit),
+      updatedAt: new Date(),
+      rows: withPrizes(await present(sql, lb, limit), r.window === 'season' ? prizeRules(r.season?.id) : null, kind === 'all' && chain === 'all'),
     },
     200,
     // A partial board (Elysium unreachable) is cached briefly so it heals soon.
@@ -225,6 +246,40 @@ leaderboard.get('/members/:ref/rank', async (c) => {
 leaderboard.get('/seasons', async (c) => {
   const rows = await c.var.sql<Season[]>`select id, name, starts_at, ends_at from seasons order by starts_at desc`;
   return c.json({ seasons: rows.map(seasonOut) }, 200, publicCache(60));
+});
+
+/**
+ * A season's prizes: who can't win, the pool per fee asset (from the trade ledger) and each place's share, and the
+ * winners: from the frozen standings once the season is final, else the current leaders (live, may still change).
+ */
+leaderboard.get('/seasons/:id/prizes', async (c) => {
+  const sql = c.var.sql;
+  const season = await currentSeason(sql, c.req.param('id'));
+  if (!season) throw fail(404, 'not_found', 'No such season.');
+  const rules = prizeRules(season.id);
+  if (!rules) return c.json({ season: seasonOut(season), prizes: false }, 200, publicCache(300));
+  const ended = season.ends_at.getTime() <= Date.now();
+  const frozen = ended
+    ? await sql<{ data: unknown }[]>`select data from season_standings where season_id = ${season.id} and board = 'all' order by rank limit 50`
+    : [];
+  const rows = frozen.length
+    ? withPrizes(frozen.map((f) => f.data as PresentedRow), rules, true)
+    : withPrizes(await present(sql, await computeBoard(sql, { window: 'season', from: season.starts_at, to: new Date(Math.min(Date.now(), season.ends_at.getTime())), season }, 'all', 'all', c.env), 50), rules, true);
+  const pool = await seasonPool(sql, rules);
+  const winners = rows.filter((r) => r.prizePlace).map((r) => ({
+    place: r.prizePlace!, rank: (r as PresentedRow).rank, member: r.member, score: r.score,
+    prizes: pool.map((t) => ({ symbol: t.symbol, token: t.token, ...t.places[r.prizePlace! - 1]! })),
+  }));
+  return c.json(
+    {
+      season: seasonOut(season), prizes: true, final: frozen.length > 0,
+      splitBps: rules.splitBps, excludedHandles: rules.excludedHandles, paidFrom: rules.paidFrom,
+      poolRule: { shareBps: rules.pool.shareBps, feesBefore: rules.pool.feesBefore, chainId: rules.pool.chainId },
+      pool, winners,
+    },
+    200,
+    publicCache(frozen.length ? 300 : 60),
+  );
 });
 
 const seasonOut = (s: Season) => ({ id: s.id, name: s.name, startsAt: s.starts_at, endsAt: s.ends_at });

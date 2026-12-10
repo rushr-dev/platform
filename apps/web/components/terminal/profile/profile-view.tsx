@@ -131,7 +131,7 @@ export function MyProfile() {
 export function PublicProfile({ handle }: { handle: string }) {
   const m = useProfileMember(handle);
   if (m.state === 'loading') return <Skeleton />;
-  if (m.state === 'unavailable') return <Notice title={`@${handle}`} body="Public profiles open with the beta's social features. Check back soon." />;
+  if (m.state === 'unavailable') return <Notice title={`@${handle}`} body="This profile isn't available right now. Check back soon." />;
   const member = m.data;
   const view: View = {
     own: false,

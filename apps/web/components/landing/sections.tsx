@@ -79,9 +79,6 @@ export function Nav() {
               <Image src="/logo-mark-64.png" alt="" width={30} height={30} priority />
               <span className="text-[22px] font-semibold tracking-[-0.04em]">rushr</span>
             </Link>
-            <span className="rounded-full border border-dashed border-ink/25 px-2 py-0.5 font-mono text-[10px] uppercase tracking-wider text-muted">
-              Beta
-            </span>
           </div>
           <div className="hidden items-center gap-7 text-sm text-muted md:flex">
             {NAV_LINKS.map((l) => (

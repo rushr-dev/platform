@@ -25,6 +25,8 @@ import { x402 } from './x402';
 import { PAUSED_REQUEUE_S, isPaused, readPause, writePause } from './pause';
 import { pendingSupply, pendingSupplyCount, refreshSupply } from './supply';
 import { reattributeSwaps } from './attribution';
+import { freezeSeason } from './agents/board';
+import type { AgentsEnv } from './agents/env';
 import { updateMontraProgress } from './montra';
 import { outlierTokens, repriceToken } from './reprice';
 import { Pipeline } from './pipeline';
@@ -643,6 +645,22 @@ export default {
         if (swept.length) console.log(`trade ledger sweep: ${swept.map((s) => `${s.tx.slice(0, 10)} ${s.result}`).join(', ')}`);
       } catch (err) {
         console.error('trade ledger sweep failed', err);
+      } finally {
+        await sql.end({ timeout: 5 });
+      }
+    }
+    // Every 5 minutes (home leaderboard only): freeze a season that has ended and has no final standings yet, so its
+    // board and prizes stop moving the moment it closes. A board missing Elysium refuses to freeze; it retries here.
+    if ((env as AgentsEnv).LEADERBOARD_ENABLED === '1' && new Date(event.scheduledTime).getUTCMinutes() % 5 === 3) {
+      const sql = postgres(dbUrl(env), { max: 1, fetch_types: false, prepare: false });
+      try {
+        const due = await sql<{ id: string }[]>`
+          select s.id from seasons s
+          where s.ends_at <= now() and s.ends_at > now() - interval '30 days'
+            and not exists (select 1 from season_standings st where st.season_id = s.id)`;
+        for (const { id } of due) console.log('season frozen', JSON.stringify(await freezeSeason(sql, id, env as AgentsEnv)));
+      } catch (err) {
+        console.error('season freeze failed', err);
       } finally {
         await sql.end({ timeout: 5 });
       }
