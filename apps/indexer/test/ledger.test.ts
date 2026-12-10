@@ -256,6 +256,13 @@ describe.skipIf(!pg)('trade ledger', () => {
   });
   afterAll(async () => t?.teardown());
 
+  it("returns the member's own referral on /me (and nobody else's), so quick trades quote the referred rate", async () => {
+    const me = await t.call('GET', '/me', { auth: bob });
+    expect(me.json.member.referral).toEqual({ referrer: ALICE.toLowerCase(), code: expect.any(String) });
+    expect((await t.call('GET', '/me', { auth: carol })).json.member.referral).toBeNull();
+    expect((await t.call('GET', '/members/bob')).json.member?.referral).toBeUndefined();
+  });
+
   it('records a submitted trade once, for the member who sent it', async () => {
     const r = await t.call('POST', '/trades', { auth: bob, body: { txHash: BUY_TX.toUpperCase().replace('0X', '0x'), chainId: 4663, source: { kind: 'web' } } });
     if (r.status !== 202) console.log('POST error', JSON.stringify(r.json));

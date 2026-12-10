@@ -798,7 +798,10 @@ function ShareCard({ token, position, bal, priceUsd, onClose }: { token: TradeTo
   const n = positionNumbers(token, bal, position, priceUsd);
   const [copied, setCopied] = useState(false);
   const up = (n.pnl ?? 0) >= 0;
-  const url = typeof window !== 'undefined' ? `${window.location.origin}/token/${token.address}` : `https://rushr.trade/token/${token.address}`;
+  const chain = useChain();
+  // A link opened from X has no chain cookie yet: name the chain, so an Elysium position opens on Elysium.
+  const chainQ = chain.slug === 'robinhood' ? '' : `?chain=${chain.slug}`;
+  const url = typeof window !== 'undefined' ? `${window.location.origin}/token/${token.address}${chainQ}` : `https://app.rushr.trade/token/${token.address}${chainQ}`;
   const text = `${up ? 'Up' : 'Down'} ${n.pnlPct != null ? pctSigned(n.pnlPct, 1) : ''} on $${token.symbol} (${n.pnl != null ? `${up ? '+' : '-'}${usd(Math.abs(n.pnl))}` : '—'}) on Rushr`;
   return (
     <Modal title="Share PnL" onClose={onClose}>

@@ -405,7 +405,7 @@ function MostCalled({ items }: { items: Callout[] | null }) {
           const avg = since.length ? since.reduce((a, b) => a + b, 0) / since.length : null;
           return (
             <li key={c.token.address}>
-              <Link href={`/token/${c.token.address}`} className="flex items-center gap-2.5 rounded-xl px-1 py-1.5 hover:bg-white/[0.03]">
+              <Link href={`/token/${c.token.address}${c.chainId === 99901 ? '?chain=elysium' : ''}`} className="flex items-center gap-2.5 rounded-xl px-1 py-1.5 hover:bg-white/[0.03]">
                 <TokenAvatar t={{ address: c.token.address, symbol: c.token.symbol ?? '?', launchpad: null, image_url: c.token.imageUrl }} size={30} />
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-sm font-semibold">${c.token.symbol}</span>

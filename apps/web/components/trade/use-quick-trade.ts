@@ -36,6 +36,7 @@ import {
 } from '@rushr/trade';
 import { API_URL, HOME_API_URL } from '@/lib/api';
 import { auth, useAuth } from '@/lib/auth';
+import { useMe } from '@/lib/members';
 import { publicClient } from '@/lib/balances';
 import { TRADE_CHAIN_ID } from '@/lib/trade-chain';
 import { useSettings, type TradeSettings } from '@/lib/settings';
@@ -298,6 +299,13 @@ export function useQuickTrade(tokenArg: TradeToken) {
   const sending = useRef(false);
   const wallet = (session.user?.wallet ?? undefined) as Address | undefined;
   const trader = wallet ?? GUEST;
+  // The signed-in member's referral: quick trades charge the referred rate (10% off the fee), the rate the ledger
+  // expects for this wallet. Kept in a ref so `build` keeps its identity; prebuilt trades are dropped when it changes.
+  const me = useMe();
+  const myReferral = me?.status === 'registered' ? (me.member.referral ?? null) : null;
+  const referrerKey = myReferral?.referrer ?? '';
+  const referralRef = useRef<{ referrer: Address; code: string } | null>(null);
+  referralRef.current = myReferral ? { referrer: myReferral.referrer as Address, code: myReferral.code } : null;
 
   // Load the wallet SDK now (not after the idle delay) and warm nonce/fees for this wallet.
   useEffect(() => {
@@ -319,7 +327,7 @@ export function useQuickTrade(tokenArg: TradeToken) {
   // Inputs to the guards changed: prebuilt trades are no longer valid.
   useEffect(() => {
     cache.current.clear();
-  }, [settings, ack, trader]);
+  }, [settings, ack, trader, referrerKey]);
 
   const risk = useCallback(
     (probe: TokenSafety | null): TokenRiskInfo => ({
@@ -353,7 +361,10 @@ export function useQuickTrade(tokenArg: TradeToken) {
         // QHooks launch tokens trade through QHooks' fee router, Rushr as referrer (packages/trade/src/qhooks.ts).
         qhooks: true,
       };
-      let t = side === 'buy' ? await quickBuy(client, { token: token.address, ethWei: amount, trader }, opts) : await quickSell(client, { token: token.address, trader, amount }, opts);
+      const referral = trader === GUEST ? null : referralRef.current;
+      let t = side === 'buy'
+        ? await quickBuy(client, { token: token.address, ethWei: amount, trader, referral }, opts)
+        : await quickSell(client, { token: token.address, trader, amount, referral }, opts);
       // The bonding curve completed since the pools were read, or the token migrated after this page cached an
       // empty pool list (a graduated curve with no Uniswap pool yet): re-discover once, the new pool is there now.
       if (t.blockers.some((b) => b.code === 'CURVE_GRADUATED' || b.code === 'NO_ROUTE') && !rerouted) {

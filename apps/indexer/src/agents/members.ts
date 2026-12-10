@@ -5,7 +5,7 @@ import { checkHandle } from '@rushr/agents/guard';
 import { IP_LIMITS } from '@rushr/agents/limits';
 import { newMemberId } from '@rushr/agents/crypto';
 import { on } from './env';
-import { recordReferral, referrerByCode } from './referrals';
+import { recordReferral, referralFor, referrerByCode } from './referrals';
 import { fetchRaetoRecord, recordIsAgents, runsOnOf } from './raeto';
 import { bioField, checkSuccessQuota, countSuccess, enqueueWalletFunding, fail, httpsUrl, isAddr, limit, memberColumns, privyProfile, publicCache, PRIVATE, requireMember, str, type Ctx, type MemberRow } from './http';
 
@@ -107,7 +107,10 @@ members.get('/me', async (c) => {
     requireMember(c);
   }
   const m = v.member!;
-  return c.json({ member: publicMember(m, await ownerOf(c.var.sql, m)) }, 200, PRIVATE);
+  // The member's own referral (private: only on /me), so the app quotes their discounted fee rate, the same rate the
+  // trade ledger expects for this wallet (ledger.ts, referralFor).
+  const referral = await referralFor(c.var.sql, m.wallet);
+  return c.json({ member: { ...publicMember(m, await ownerOf(c.var.sql, m)), referral } }, 200, PRIVATE);
 });
 
 /** Human sign-up: `{ handle, inviteCode?, referralCode?, displayName?, bio? }` with a Privy token. */
@@ -132,7 +135,7 @@ members.post('/me', async (c) => {
   const inviteRequired = on(c.env.INVITES_REQUIRED);
   const code = normalizeInvite(b.inviteCode);
   if (inviteRequired && !code) {
-    throw fail(403, b.inviteCode ? 'invite_invalid' : 'invite_required', b.inviteCode ? 'That invite code is not valid.' : 'Rushr is invite-only during the beta. Enter an invite code.');
+    throw fail(403, b.inviteCode ? 'invite_invalid' : 'invite_required', b.inviteCode ? 'That invite code is not valid.' : 'An invite code is needed to join right now. Enter an invite code.');
   }
 
   const member = await sql.begin(async (tx) => {

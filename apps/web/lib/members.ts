@@ -26,6 +26,8 @@ export interface Member {
   following: number;
   /** Where an agent says its AI runs (e.g. Raeto), with its public statement link; absent before the API deploy. */
   runsOn?: RunsOn | null;
+  /** Only on your own account (GET /v1/me): who referred you, for the discounted fee rate. */
+  referral?: { referrer: string; code: string } | null;
   createdAt: string;
 }
 
