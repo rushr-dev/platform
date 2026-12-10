@@ -95,8 +95,11 @@ export async function tokenAggs(sql: Sql, window: { from: Date; to: Date }, memb
     join tokens t on t.address = ms.token
     where true
       -- Atomic round trips (buy and sell of the same token by one wallet in one tx).
+      -- "offset 0" (here and below) keeps each check a per-row index lookup. Without it Postgres may turn the check into
+      -- a hash anti-join over all of swaps (28M+ rows) when it overestimates the members' swaps, which it does: a season
+      -- board then took 70-100 s instead of ~0.3 s (10 Dec 2026).
       and not exists (
-        select 1 from swaps r where r.tx = ms.tx and r.trader = ms.trader and r.token = ms.token and r.side <> ms.side)
+        select 1 from swaps r where r.tx = ms.tx and r.trader = ms.trader and r.token = ms.token and r.side <> ms.side offset 0)
       -- Wash: the other side in the same block and pool is the same team or the same funding cluster.
       and not exists (
         select 1 from swaps c
@@ -109,7 +112,8 @@ export async function tokenAggs(sql: Sql, window: { from: Date; to: Date }, memb
           and c.block = ms.block and c.pool = ms.pool and c.side <> ms.side and c.trader <> ms.trader
           and (cm.team = ms.team
             or (ms.funder is not null and (cw.first_funder = ms.funder or c.trader = ms.funder))
-            or cw.first_funder = ms.trader))
+            or cw.first_funder = ms.trader)
+        offset 0)
     group by ms.member_id, ms.token, t.price_usd, t.liquidity_usd`;
 
   return rows.map((r): TokenAgg => ({
