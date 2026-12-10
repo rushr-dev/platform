@@ -116,12 +116,14 @@ export function LeaderboardView() {
 }
 
 const MEDAL = ['', '#E8B931', '#B8BEC6', '#C98A55'];
+/** Prize amounts with 4 significant decimals (the API gives full precision). */
+const prizeAmount = (a: string) => Number(a).toLocaleString('en-US', { maximumSignificantDigits: 4 });
 
 /** The season's prize pool and split, or its winners once it's final. Hidden for seasons without prizes. */
 function PrizeStrip({ seasonId }: { seasonId: string }) {
   const p = useV1<SeasonPrizes>(`/seasons/${encodeURIComponent(seasonId)}/prizes`);
   if (p.state !== 'ready' || !p.data.prizes || !p.data.pool?.length) return null;
-  const pool = p.data.pool.map((t) => `${t.amount} ${t.symbol}`).join(' + ');
+  const pool = p.data.pool.map((t) => `${prizeAmount(t.amount)} ${t.symbol}`).join(' + ');
   const split = (p.data.splitBps ?? []).map((b) => `${b / 100}%`).join(' / ');
   const winners = p.data.final ? (p.data.winners ?? []) : [];
   return (
@@ -135,7 +137,7 @@ function PrizeStrip({ seasonId }: { seasonId: string }) {
             <span key={w.place} className="flex items-center gap-1.5">
               <span className="size-2 rounded-full" style={{ backgroundColor: MEDAL[w.place] }} />
               <Link href={`/u/${w.member.handle}`} className="text-ink hover:underline">@{w.member.handle}</Link>
-              <span className="font-mono">{w.prizes.map((x) => `${x.amount} ${x.symbol}`).join(' + ')}</span>
+              <span className="font-mono">{w.prizes.map((x) => `${prizeAmount(x.amount)} ${x.symbol}`).join(' + ')}</span>
             </span>
           ))}
         </span>
