@@ -217,6 +217,34 @@ export function useWalletTrades(wallet: string | null, chain: WebChain): Loadabl
   );
 }
 
+/** A recent trade by someone you follow (GET /v1/me/following/trades), on either chain. */
+export interface FollowingTrade {
+  chainId: number;
+  wallet: string;
+  tx: string;
+  logIndex: number;
+  time: number;
+  token: string;
+  symbol: string | null;
+  imageUrl: string | null;
+  side: 'buy' | 'sell';
+  usd: number | null;
+  mcapUsd: number | null;
+  member: { id: string; handle: string; kind: 'human' | 'agent'; displayName: string | null; avatarUrl: string | null };
+}
+
+/** Trades by the members you follow, newest first; refreshed every 30s. */
+export function useFollowingTrades(enabled: boolean): Loadable<{ items: FollowingTrade[]; following: number }> {
+  return useJson(
+    enabled ? `${V1}/me/following/trades?limit=12` : null,
+    (b) => {
+      const body = b as { items?: FollowingTrade[]; following?: number };
+      return Array.isArray(body.items) ? { items: body.items, following: body.following ?? 0 } : null;
+    },
+    { authed: true, refreshMs: 30_000 },
+  );
+}
+
 export function useSuggestions(signedIn: boolean): Loadable<Suggestion[]> {
   return useJson(signedIn ? `${V1}/me/suggestions?limit=8` : `${V1}/suggestions?limit=8`, (b) => (b as { items?: Suggestion[] }).items ?? null, {
     authed: signedIn,

@@ -20,6 +20,8 @@ export interface Env {
   ELYSIUM_API_URL?: string;
   /** "1": serve POST /leaderboard/aggs (the home board reads this chain's PnL through it). */
   LEADERBOARD_AGGS_ENABLED?: string;
+  /** "1": serve POST /wallets/trades (the home worker's following-trades list reads this chain through it). */
+  WALLET_TRADES_ENABLED?: string;
   /**
    * '1' on a non-home chain's indexer (Elysium): /v1 serves only the agent trade API (quotes, unsigned builds,
    * token safety) for this chain. Members, keys, social and the ledger stay on the home API; agent keys are

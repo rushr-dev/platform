@@ -19,7 +19,7 @@ import { STOCKS_CACHE_S, stocksList } from './stocks';
 import { tokenFomo } from './fomo';
 import { OPEN_EVERY_MIN, searchToken, tokenXCalls, xOn } from './xcalls';
 import { readTrending } from './trending';
-import { PNL_RANGES, walletPnlHistory, walletTrades, type PnlRange } from './wallet-history';
+import { PNL_RANGES, walletPnlHistory, walletTrades, walletsTrades, type PnlRange } from './wallet-history';
 import { AggsError, cachedAggs, parseAggsRequest } from './leaderboard-aggs';
 
 type Ctx = { Bindings: Env; Variables: { sql: Sql } };
@@ -357,6 +357,23 @@ api.get('/search', async (c) => {
   const at = new Map(order.map((a, i) => [a, i]));
   cards.sort((x, y) => (at.get(String(x.address)) ?? 99) - (at.get(String(y.address)) ?? 99));
   return c.json({ tokens: cards }, 200, cache(5));
+});
+
+/**
+ * Recent trades of up to 500 wallets, newest first (`{ wallets, limit?, before? }`): the home worker's "trades from
+ * people you follow" reads Elysium's through this, since members and follows live only in the home database.
+ * Off unless WALLET_TRADES_ENABLED=1.
+ */
+api.post('/wallets/trades', async (c) => {
+  if (c.env.WALLET_TRADES_ENABLED !== '1') return c.json({ error: 'not found' }, 404);
+  const b = (await c.req.json().catch(() => null)) as { wallets?: unknown; limit?: unknown; before?: unknown } | null;
+  const wallets = Array.isArray(b?.wallets) ? b.wallets.map((w) => String(w).toLowerCase()) : null;
+  if (!wallets || wallets.length > 500 || wallets.some((w) => !/^0x[0-9a-f]{40}$/.test(w))) {
+    return c.json({ error: 'wallets must be up to 500 addresses' }, 422);
+  }
+  const limit = Math.min(Math.max(Number(b?.limit ?? 30) || 30, 1), 100);
+  const before = Number(b?.before ?? 0) || null;
+  return c.json({ chainId: activeChain().id, trades: await walletsTrades(c.var.sql, wallets, { limit, before }) }, 200, { 'cache-control': 'no-store' });
 });
 
 /**

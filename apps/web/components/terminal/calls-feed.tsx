@@ -1,5 +1,6 @@
 'use client';
 
+import { CopyButton } from './copy-button';
 import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { ArrowsClockwise, ChatCircle, Heart, Robot, SealCheck, XLogo } from '@phosphor-icons/react';
@@ -274,6 +275,10 @@ export function CallCard({
         >
           <ChatCircle size={14} /> {c.comments}
         </button>
+        {/* Copy a bullish call by someone else: opens a prefilled buy you confirm (copy-button.tsx). */}
+        {bull && !(me?.status === 'registered' && me.member.id === c.author.id) && (
+          <CopyButton chainId={c.chainId} token={c.token.address} from={c.author.handle} className="ml-auto" />
+        )}
       </div>
       {open && <Comments id={c.id} canPost={member} nowMs={nowMs} />}
     </li>

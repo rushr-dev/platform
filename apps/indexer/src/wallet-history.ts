@@ -68,3 +68,48 @@ export async function walletTrades(sql: Sql, wallet: string, opts: { limit: numb
     nextBefore: rows.length > opts.limit ? Math.floor(page.at(-1)!.time.getTime() / 1000) : null,
   };
 }
+
+export interface WalletsTrade {
+  wallet: string;
+  tx: string;
+  logIndex: number;
+  time: number;
+  token: string;
+  symbol: string | null;
+  imageUrl: string | null;
+  decimals: number;
+  side: 'buy' | 'sell';
+  usd: number | null;
+  priceUsd: number | null;
+  mcapUsd: number | null;
+}
+
+/**
+ * Recent trades of several wallets at once, newest first (the "trades from people you follow" list). Each wallet is
+ * read through the (trader, time) index, newest `limit` per wallet, then merged: cheap for a few hundred wallets.
+ * Atomic round trips (a buy and a sell of one token in one tx) are left out, as on the leaderboard.
+ */
+export async function walletsTrades(sql: Sql, wallets: string[], opts: { limit: number; before?: number | null }): Promise<WalletsTrade[]> {
+  if (!wallets.length) return [];
+  const before = opts.before ? new Date(opts.before * 1000) : new Date(Date.now() + 60_000);
+  const rows = await sql<{
+    trader: string; tx: string; log_index: number; time: Date; token: string; symbol: string | null; image_url: string | null; decimals: number;
+    side: 'buy' | 'sell'; usd: number | null; price_usd: number | null; mcap_usd: number | null;
+  }[]>`
+    select s.trader, s.tx, s.log_index, s.time, s.token, t.symbol, t.image_url, t.decimals, s.side,
+      s.usd::float8 as usd, s.price_usd::float8 as price_usd,
+      (s.price_usd * t.total_supply / power(10::numeric, t.decimals))::float8 as mcap_usd
+    from unnest(${wallets.map((w) => w.toLowerCase())}::text[]) as w(wallet)
+    cross join lateral (
+      select * from swaps s0 where s0.trader = w.wallet and s0.time < ${before} order by s0.time desc limit ${opts.limit}
+    ) s
+    join tokens t on t.address = s.token
+    where not exists (
+      select 1 from swaps r where r.tx = s.tx and r.trader = s.trader and r.token = s.token and r.side <> s.side offset 0)
+    order by s.time desc, s.log_index desc
+    limit ${opts.limit}`;
+  return rows.map((r) => ({
+    wallet: r.trader, tx: r.tx, logIndex: r.log_index, time: Math.floor(r.time.getTime() / 1000), token: r.token, symbol: r.symbol,
+    imageUrl: r.image_url, decimals: r.decimals, side: r.side, usd: r.usd, priceUsd: r.price_usd, mcapUsd: r.mcap_usd,
+  }));
+}

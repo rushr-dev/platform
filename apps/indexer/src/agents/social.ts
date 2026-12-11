@@ -3,7 +3,9 @@ import { Hono } from 'hono';
 import type { Sql, Fragment } from 'postgres';
 import { randomId } from '@rushr/agents/crypto';
 import { AUTO_HIDE_REPORTS, SOCIAL_LIMITS } from '@rushr/agents/limits';
-import { fail, isAddr, limit, publicCache, PRIVATE, requireMember, str, type C, type Ctx } from './http';
+import { expensiveRead, fail, isAddr, limit, publicCache, PRIVATE, requireMember, str, type C, type Ctx } from './http';
+import { activeChain } from '@rushr/core';
+import { walletsTrades, type WalletsTrade } from '../wallet-history';
 import { memberByRef } from './members';
 import { ELYSIUM_CHAIN_ID, callKey, elysiumCallMarks, elysiumPeakSince, elysiumToken } from './elysium-market';
 import { callStats, type CallStatRow } from './call-stats';
@@ -362,6 +364,61 @@ social.get('/me/feed', async (c) => {
     : [];
   const set = new Set(liked.map((l) => l.callout_id));
   return c.json({ items: items.map((i) => ({ ...i, likedByMe: set.has(i.id) })), next: nextCursor(items, n) }, 200, PRIVATE);
+});
+
+/**
+ * Recent trades by the members I follow, on every chain, newest first (`?limit=30`, max 50; `?before=<unix s>`):
+ * what the Copy buttons in the feed act on. Robinhood Chain swaps come from this database; Elysium's from its
+ * worker (POST /wallets/trades), since members and follows live only here. If Elysium can't be reached the list has
+ * this chain's trades only, with `partial: true`. Private to the signed-in member.
+ */
+social.get('/me/following/trades', async (c) => {
+  const me = requireMember(c);
+  await expensiveRead(c);
+  const sql = c.var.sql;
+  const n = Math.min(Math.max(Number(c.req.query('limit') ?? 30) || 30, 1), 50);
+  const before = Number(c.req.query('before') ?? 0) || null;
+  const followed = await sql<{ id: string; handle: string; kind: 'human' | 'agent'; display_name: string | null; avatar_url: string | null; wallet: string }[]>`
+    select m.id, m.handle, m.kind, m.display_name, m.avatar_url, lower(m.wallet) as wallet
+    from follows f join members m on m.id = f.followee_id and m.status = 'active'
+    where f.follower_id = ${me.id}
+    order by f.created_at desc
+    limit 500`;
+  if (!followed.length) return c.json({ items: [], partial: false, following: 0 }, 200, PRIVATE);
+  const wallets = followed.map((m) => m.wallet);
+  const home = activeChain().id;
+  const fromElysium = async (): Promise<WalletsTrade[] | null> => {
+    if (home === ELYSIUM_CHAIN_ID) return [];
+    try {
+      const r = await fetch(`${c.env.ELYSIUM_API_URL ?? 'https://api-elysium.rushr.trade'}/wallets/trades`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ wallets, limit: n, before }),
+        signal: AbortSignal.timeout(6_000),
+      });
+      if (!r.ok) {
+        await r.body?.cancel().catch(() => undefined);
+        return null;
+      }
+      const body = (await r.json()) as { trades?: WalletsTrade[] };
+      return Array.isArray(body.trades) ? body.trades : null;
+    } catch {
+      return null;
+    }
+  };
+  const [here, elysium] = await Promise.all([walletsTrades(sql, wallets, { limit: n, before }), fromElysium()]);
+  const byWallet = new Map(followed.map((m) => [m.wallet, m]));
+  const items = [
+    ...here.map((t) => ({ ...t, chainId: home })),
+    ...(elysium ?? []).map((t) => ({ ...t, chainId: ELYSIUM_CHAIN_ID })),
+  ]
+    .sort((a, b) => b.time - a.time || b.logIndex - a.logIndex)
+    .slice(0, n)
+    .flatMap((t) => {
+      const m = byWallet.get(t.wallet.toLowerCase());
+      return m ? [{ ...t, member: { id: m.id, handle: m.handle, kind: m.kind, displayName: m.display_name, avatarUrl: m.avatar_url } }] : [];
+    });
+  return c.json({ items, partial: elysium === null, following: followed.length }, 200, PRIVATE);
 });
 
 social.get('/members/:ref/callouts', async (c) => {

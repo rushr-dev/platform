@@ -22,6 +22,7 @@ import { usePosition } from '@/lib/position';
 import { useHint } from '@/lib/session-hint';
 import { updateSettings, useSettings } from '@/lib/settings';
 import { AboutCard, PositionCard, ThesisBox } from './simple-rail';
+import { clearCopyIntent, takeCopyIntent, type CopyIntent } from '@/lib/copy';
 import { SafetyGrid } from './safety-grid';
 import { useTokenCallouts, type Callout } from '@/lib/callouts';
 import { CallsFeed } from './calls-feed';
@@ -135,6 +136,15 @@ export function TokenView({
   const [sheet, setSheet] = useState<'buy' | 'sell' | null>(null);
   // Read-only chains (Elysium for now) show "Trading on <chain> opens soon" instead of the trade panel.
   const trading = tradingAvailable() && !chain.readOnly;
+  // Copy trading (?buy=<usd>&from=<handle>): the buy card opens prefilled; the user still confirms. Read once, then
+  // dropped from the URL so a refresh doesn't reopen it.
+  const [copy, setCopy] = useState<CopyIntent | null>(null);
+  useEffect(() => {
+    const intent = takeCopyIntent(t.address);
+    if (!intent || !trading) return;
+    setCopy(intent);
+    if (!window.matchMedia('(min-width: 1024px)').matches) setSheet('buy');
+  }, [t.address, trading]);
   const tradeToken = {
     address: t.address as `0x${string}`,
     symbol: t.symbol,
@@ -289,6 +299,9 @@ export function TokenView({
             <>
               <ModeSwitch />
               <div className="hidden lg:block">{stats}</div>
+              {trading && copy && desktop && (
+                <SimpleTrade key={`copy-${copy.usd}-${copy.from}`} token={tradeToken} priceUsd={priceNow} position={position} initialSide="buy" initialAmount={copy.usd} copyFrom={copy.from} />
+              )}
               {trading ? <TradePanel priceUsd={priceNow} position={position} token={tradeToken} /> : <TradeSoon symbol={t.symbol} />}
               {t.address.toLowerCase() === RUSHR_TOKEN && <HolderTiers />}
               <PoolPanel t={t} pools={pools} supply={supply} serverNow={serverNow} />
@@ -298,7 +311,21 @@ export function TokenView({
           ) : (
             <>
               {/* On phones the trade card opens from the sticky Buy/Sell bar instead. */}
-              {trading ? desktop && <SimpleTrade token={tradeToken} priceUsd={priceNow} position={position} /> : <TradeSoon symbol={t.symbol} />}
+              {trading ? (
+                desktop && (
+                  <SimpleTrade
+                    key={copy ? `copy-${copy.usd}-${copy.from}` : 'trade'}
+                    token={tradeToken}
+                    priceUsd={priceNow}
+                    position={position}
+                    initialSide="buy"
+                    initialAmount={copy?.usd}
+                    copyFrom={copy?.from}
+                  />
+                )
+              ) : (
+                <TradeSoon symbol={t.symbol} />
+              )}
               {!chain.readOnly && <PositionCard t={t} position={position} supply={supply} />}
               {t.address.toLowerCase() === RUSHR_TOKEN && <HolderTiers />}
               {!chain.readOnly && <ThesisBox t={t} position={position} />}
@@ -335,8 +362,21 @@ export function TokenView({
         </div>
       )}
       {sheet && !desktop && (
-        <Sheet onClose={() => setSheet(null)}>
-          <SimpleTrade token={tradeToken} priceUsd={priceNow} initialSide={sheet} position={position} />
+        <Sheet
+          onClose={() => {
+            setSheet(null);
+            setCopy(null);
+            clearCopyIntent();
+          }}
+        >
+          <SimpleTrade
+            token={tradeToken}
+            priceUsd={priceNow}
+            initialSide={sheet}
+            position={position}
+            initialAmount={sheet === 'buy' ? copy?.usd : undefined}
+            copyFrom={sheet === 'buy' ? copy?.from : undefined}
+          />
         </Sheet>
       )}
     </div>

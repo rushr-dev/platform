@@ -1,5 +1,6 @@
 'use client';
 
+import { CopyButton } from '../copy-button';
 import Link from 'next/link';
 import { useMemo, useState } from 'react';
 import { ArrowDown, ArrowUp, DotsThree, GearSix, Key, PencilSimple, Robot, ShareNetwork, User, XLogo } from '@phosphor-icons/react';
@@ -179,7 +180,7 @@ function ProfilePage({ view, onEdited }: { view: View; onEdited?: () => void }) 
             <Positions key={chain.slug} chain={chain} state={pnl.state} positions={positions} handle={view.handle} own={view.own} />
           </div>
           <div className="min-w-0">
-            <Activity handle={view.handle} wallet={view.wallet} chain={chain} />
+            <Activity handle={view.handle} wallet={view.wallet} chain={chain} own={view.own} />
           </div>
           <div className="min-w-0 space-y-3 lg:col-span-2 xl:col-span-1">
             <TopTraders exclude={view.handle} />
@@ -639,7 +640,7 @@ function heldTokens(p: Position): number {
 // Positions, Transactions and Calls scroll inside their card past a max height, so a long history doesn't
 // stretch the whole profile page.
 
-function Activity({ handle, wallet, chain }: { handle: string | null; wallet: string | null; chain: WebChain }) {
+function Activity({ handle, wallet, chain, own }: { handle: string | null; wallet: string | null; chain: WebChain; own: boolean }) {
   const [tab, setTab] = useState<'calls' | 'tx'>('calls');
   const [side, setSide] = useState<'all' | 'buy' | 'sell'>('all');
   const [min, setMin] = useState(0);
@@ -692,14 +693,17 @@ function Activity({ handle, wallet, chain }: { handle: string | null; wallet: st
       ) : trades.state !== 'ready' ? (
         <Empty text="Transactions show up here." sub="Each buy and sell with its size and the market cap at the time." />
       ) : (
-        <TradeList chain={chain} items={trades.data.filter((t) => (side === 'all' || t.side === side) && (t.usd ?? 0) >= min)} />
+        <TradeList chain={chain} copyFrom={own ? null : handle} items={trades.data.filter((t) => (side === 'all' || t.side === side) && (t.usd ?? 0) >= min)} />
       )}
     </section>
   );
 }
 
-/** The wallet's buys and sells: token, size, market cap at the price traded, and the result of each sell. */
-function TradeList({ chain, items }: { chain: WebChain; items: WalletTrade[] }) {
+/**
+ * The wallet's buys and sells: token, size, market cap at the price traded, and the result of each sell. On someone
+ * else's profile (`copyFrom`), buys get a Copy button: a prefilled buy you confirm.
+ */
+function TradeList({ chain, items, copyFrom = null }: { chain: WebChain; items: WalletTrade[]; copyFrom?: string | null }) {
   const now = useNow(Date.now());
   if (!items.length) return <Empty text="No trades yet." />;
   return (
@@ -724,6 +728,11 @@ function TradeList({ chain, items }: { chain: WebChain; items: WalletTrade[] }) 
                 {age(t.time * 1000, now)}
               </span>
             </span>
+            {copyFrom && (
+              <span className="w-[4.25rem] shrink-0 text-right">
+                {t.side === 'buy' && <CopyButton chainId={chain.id} token={t.token} from={copyFrom} />}
+              </span>
+            )}
           </TokenLink>
         </li>
       ))}

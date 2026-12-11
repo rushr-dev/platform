@@ -6,9 +6,12 @@ import { ArrowUp, MagnifyingGlass, X } from '@phosphor-icons/react';
 import type { TokenCard } from '@/lib/api';
 import { auth, useAuth } from '@/lib/auth';
 import { CALL_MAX, mcapNow, postCallout, useFeed, useFollowing, type Callout, type FeedKind } from '@/lib/callouts';
-import { countFmt, pctSigned, usd } from '@/lib/format';
+import { age, countFmt, pctSigned, usd } from '@/lib/format';
 import { getMe, setMe, useMe } from '@/lib/members';
-import { useSuggestions, type Suggestion } from '@/lib/profile';
+import { useFollowingTrades, useSuggestions, type FollowingTrade, type Loadable, type Suggestion } from '@/lib/profile';
+import { LIVE_CHAINS } from '@/lib/chain';
+import { chainById } from '@/lib/copy';
+import { CopyButton } from './copy-button';
 import { useTokenSearch } from '@/lib/search';
 import { useHint } from '@/lib/session-hint';
 import { RiskDot, TokenAvatar } from './bits';
@@ -47,6 +50,7 @@ export function FeedView({ serverNow }: { serverNow: number }) {
     return out.filter((id) => id !== member?.id);
   }, [feed.items, suggestions, member?.id]);
   const follows = useFollowing(ids, canFollow);
+  const followingTrades = useFollowingTrades(canFollow);
 
   // Older calls as the end of the list scrolls into view.
   const sentinel = useRef<HTMLDivElement>(null);
@@ -106,6 +110,12 @@ export function FeedView({ serverNow }: { serverNow: number }) {
             )}
           </div>
           {tab === 'best' && <p className="mb-2 text-xs text-muted">Bullish calls from the last 7 days, ranked by their biggest move since they were posted.</p>}
+          {/* Phones have no side column: the Following tab shows the trades strip on top. */}
+          {following && canFollow && (
+            <div className="mb-3 lg:hidden">
+              <FollowingTrades trades={followingTrades} nowMs={nowMs} />
+            </div>
+          )}
 
           {following && !canFollow ? (
             <Empty>
@@ -146,6 +156,7 @@ export function FeedView({ serverNow }: { serverNow: number }) {
         </main>
 
         <aside className="hidden space-y-4 lg:block">
+          {canFollow && <FollowingTrades trades={followingTrades} nowMs={nowMs} />}
           <WhoToFollow suggestions={suggestions.state === 'ready' ? suggestions.data : null} canFollow={canFollow} follows={follows} meId={member?.id ?? null} />
           <MostCalled items={feed.items} />
         </aside>
@@ -385,6 +396,53 @@ function SuggestionRow({ s, following, onToggle }: { s: Suggestion; following: b
 }
 
 /** Tokens with the most calls among the loaded ones, with the average move since the calls. */
+/**
+ * What the people you follow are trading, on both chains, newest first. Buys carry a Copy button: a prefilled buy
+ * on the token page that you confirm (copy-button.tsx).
+ */
+function FollowingTrades({ trades, nowMs }: { trades: Loadable<{ items: FollowingTrade[]; following: number }>; nowMs: number }) {
+  const multi = LIVE_CHAINS.length > 1;
+  return (
+    <section className="rounded-2xl border border-white/[0.06] bg-surface p-3">
+      <h2 className="px-1 text-sm font-semibold">Trades by people you follow</h2>
+      {trades.state === 'loading' && <p className="px-1 py-3 text-xs text-muted">Loading…</p>}
+      {trades.state === 'unavailable' && <p className="px-1 py-3 text-xs text-muted">Couldn&apos;t load trades right now.</p>}
+      {trades.state === 'ready' && trades.data.items.length === 0 && (
+        <p className="px-1 py-3 text-xs text-muted">
+          {trades.data.following === 0 ? 'Follow traders to see their trades here, and copy them.' : 'No trades from the people you follow yet.'}
+        </p>
+      )}
+      {trades.state === 'ready' && trades.data.items.length > 0 && (
+        <ul className="mt-2 space-y-1">
+          {trades.data.items.map((t) => {
+            const chain = chainById(t.chainId);
+            const href = `/token/${t.token}${chain.slug === 'robinhood' ? '' : `?chain=${chain.slug}`}`;
+            return (
+              <li key={`${t.chainId}:${t.tx}:${t.logIndex}`} className="flex items-center gap-2 rounded-xl px-1 py-1.5 hover:bg-white/[0.03]">
+                <a href={href} className="flex min-w-0 flex-1 items-center gap-2.5">
+                  <TokenAvatar t={{ address: t.token, symbol: t.symbol ?? '?', launchpad: null, image_url: t.imageUrl }} size={28} />
+                  <span className="min-w-0 flex-1">
+                    <span className="flex items-center gap-1.5 truncate text-sm">
+                      <span className="truncate font-medium">@{t.member.handle}</span>
+                      <span className={t.side === 'buy' ? 'text-go' : 'text-risk-high'}>{t.side === 'buy' ? 'bought' : 'sold'}</span>
+                      <span className="truncate">{t.symbol ?? 'a token'}</span>
+                    </span>
+                    <span className="flex items-center gap-1.5 font-mono text-[11px] text-muted">
+                      {multi && <span className="size-1.5 rounded-full" style={{ backgroundColor: chain.color }} title={chain.name} />}
+                      {t.usd != null ? usd(t.usd) : '—'} · {age(t.time * 1000, nowMs)}
+                    </span>
+                  </span>
+                </a>
+                {t.side === 'buy' && <CopyButton chainId={t.chainId} token={t.token} from={t.member.handle} />}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </section>
+  );
+}
+
 function MostCalled({ items }: { items: Callout[] | null }) {
   const rows = useMemo(() => {
     const by = new Map<string, { c: Callout; n: number; since: number[] }>();

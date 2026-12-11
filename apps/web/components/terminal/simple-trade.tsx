@@ -25,7 +25,7 @@ import { SHOW_RISK } from '@/lib/risk-labels';
  * send as the full panel (components/trade/use-quick-trade.ts). Slippage, the cap, presets, gas and
  * quote details sit behind the gear, next to the Pro mode switch.
  */
-export function SimpleTrade(props: { token: TradeToken; priceUsd: number | null; initialSide?: Side; onDone?: () => void; position?: LivePosition | null }) {
+export function SimpleTrade(props: { token: TradeToken; priceUsd: number | null; initialSide?: Side; onDone?: () => void; position?: LivePosition | null; initialAmount?: string; copyFrom?: string | null }) {
   // Read-only chains (Elysium for now) show market data only: no trade UI anywhere.
   const chain = useChain();
   if (!tradingAvailable() || chain.readOnly) return null;
@@ -48,11 +48,17 @@ function Card({
   initialSide = 'buy',
   onDone,
   position,
+  initialAmount,
+  copyFrom,
 }: {
   token: TradeToken;
   priceUsd: number | null;
   initialSide?: Side;
   onDone?: () => void;
+  /** A buy amount in USD to start with (copy trading prefills your default size). */
+  initialAmount?: string;
+  /** The member being copied: shown above the amount. */
+  copyFrom?: string | null;
   /** The page's live position: tells a chain read that lags our own fresh buy apart from a real 0. */
   position?: LivePosition | null;
 }) {
@@ -61,7 +67,7 @@ function Card({
   const settings = useSettings();
   const ethUsd = useEthUsd();
   const [side, setSide] = useState<Side>(initialSide);
-  const [amount, setAmount] = useState('');
+  const [amount, setAmount] = useState(initialAmount ?? '');
   /** Exact token amount from a sell percentage (so Max sells everything, not a rounded dollar value). */
   const [sellExact, setSellExact] = useState<{ pct: number; v: bigint } | null>(null);
   const [tick, setTick] = useState(0);
@@ -157,6 +163,11 @@ function Card({
 
   return (
     <section className="shrink-0 rounded-2xl border border-white/[0.06] bg-surface p-3" aria-label={`Trade ${token.symbol}`}>
+      {copyFrom && side === 'buy' && (
+        <p className="mb-2 rounded-lg bg-brand/10 px-2.5 py-1.5 text-xs text-ink/85">
+          Copying <span className="font-medium text-brand">@{copyFrom}</span>. Check the amount, then confirm.
+        </p>
+      )}
       <div className="flex items-center gap-2">
         <div className="grid flex-1 grid-cols-2 rounded-xl bg-white/[0.04] p-1" role="tablist">
           {(['buy', 'sell'] as const).map((s) => (

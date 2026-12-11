@@ -121,6 +121,8 @@
         "LEADERBOARD_ENABLED": "0",
         // POST /leaderboard/aggs: the home board's Elysium PnL (leaderboard-aggs.ts).
         "LEADERBOARD_AGGS_ENABLED": "1",
+        // POST /wallets/trades: Elysium trades of followed members, for the home feed (wallet-history.ts).
+        "WALLET_TRADES_ENABLED": "1",
         "MEDIA_UPLOADS_ENABLED": "0"
       }
     }
