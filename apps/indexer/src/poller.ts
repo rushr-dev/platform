@@ -163,7 +163,25 @@ export class ChainPoller extends DurableObject<Env> {
     // Paused (see pause.ts): the every-minute cron calls start(); it must not wake the poller.
     if (await this.ctx.storage.get<boolean>('paused')) return;
     await this.ctx.storage.put('enabled', true);
-    if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now() + 100);
+    const alarm = await this.ctx.storage.getAlarm();
+    if (alarm === null) {
+      await this.ctx.storage.setAlarm(Date.now() + 100);
+      return;
+    }
+    // Watchdog (11-13 Dec 2026: the poller sat 32h on one step with an alarm dated in the past that never fired, and
+    // this cron saw "an alarm is set" and did nothing). An alarm overdue by minutes, or a stage that hasn't moved for
+    // 10 minutes, means the loop is dead: re-arm it. The loop resumes from its cursor, so nothing is skipped.
+    const stage = await this.ctx.storage.get<{ name: string; at: string }>('stage');
+    const overdue = alarm < Date.now() - 5 * 60_000;
+    const frozen = !!stage && Date.now() - Date.parse(stage.at) > 10 * 60_000;
+    if (overdue || frozen) {
+      const message = `watchdog: re-armed (${overdue ? `alarm overdue since ${new Date(alarm).toISOString()}` : ''}${overdue && frozen ? ', ' : ''}${frozen ? `stage "${stage!.name}" unchanged since ${stage!.at}` : ''})`;
+      console.error(`poller ${message}`);
+      await this.ctx.storage.put('lastError', { at: new Date().toISOString(), message });
+      await this.ctx.storage.put('stage', { name: 'watchdog', at: new Date().toISOString() });
+      await this.ctx.storage.deleteAlarm();
+      await this.ctx.storage.setAlarm(Date.now() + 100);
+    }
   }
 
   /**

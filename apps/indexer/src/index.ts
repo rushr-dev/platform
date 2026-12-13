@@ -654,11 +654,24 @@ export default {
     if ((env as AgentsEnv).LEADERBOARD_ENABLED === '1' && new Date(event.scheduledTime).getUTCMinutes() % 5 === 3) {
       const sql = postgres(dbUrl(env), { max: 1, fetch_types: false, prepare: false });
       try {
-        const due = await sql<{ id: string }[]>`
-          select s.id from seasons s
+        const due = await sql<{ id: string; ends_at: Date }[]>`
+          select s.id, s.ends_at from seasons s
           where s.ends_at <= now() and s.ends_at > now() - interval '30 days'
             and not exists (select 1 from season_standings st where st.season_id = s.id)`;
-        for (const { id } of due) console.log('season frozen', JSON.stringify(await freezeSeason(sql, id, env as AgentsEnv)));
+        if (due.length) {
+          // Only once this chain is indexed past the season's end: a lagging indexer would freeze a board missing the
+          // last trades (13 Dec 2026: Robinhood was 3.5 days behind the day before Season 0 closed). Until then, retry.
+          const [cur] = await sql<{ value: { block: string } }[]>`select value from indexer_state where key = 'cursor'`;
+          const block = cur ? await new Rpc(env.RPC_URL).call<{ timestamp: string } | null>('eth_getBlockByNumber', [`0x${BigInt(cur.value.block).toString(16)}`, false]) : null;
+          const indexedTo = block ? Number(BigInt(block.timestamp)) * 1000 : 0;
+          for (const { id, ends_at } of due) {
+            if (indexedTo < ends_at.getTime() + 2 * 60_000) {
+              console.log(`season ${id} ended; waiting to freeze until indexed past ${ends_at.toISOString()} (indexed to ${new Date(indexedTo).toISOString()})`);
+              continue;
+            }
+            console.log('season frozen', JSON.stringify(await freezeSeason(sql, id, env as AgentsEnv)));
+          }
+        }
       } catch (err) {
         console.error('season freeze failed', err);
       } finally {
