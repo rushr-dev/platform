@@ -423,6 +423,12 @@ export class ChainPoller extends DurableObject<Env> {
       alarmAt: await this.ctx.storage.getAlarm(),
       lastError: (await this.ctx.storage.get('lastError')) ?? null,
       previousError: (await this.ctx.storage.get('previousError')) ?? null,
+      memory: {
+        poll: pipeline.sizes(),
+        live: this.livePipeline?.sizes() ?? null,
+        signalQueuedAt: this.signalQueuedAt.size, columns: this.columns.size, lastCards: this.lastCards.size,
+        lastStats: this.lastStats.size, seqs: this.seqs.size, freshTokens: this.freshTokens.size,
+      },
     };
   }
 

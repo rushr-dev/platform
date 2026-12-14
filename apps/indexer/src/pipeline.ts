@@ -48,6 +48,16 @@ interface PoolKey {
   tickSpacing: number | null;
 }
 const CACHE_LIMIT = 50_000;
+/** load() keeps pools of tokens priced or created this many days back; older ones are read on demand. */
+const POOL_ACTIVE_DAYS = 14;
+/** Rows per page while loading (pages keep the raw result small next to the maps being built). */
+const LOAD_PAGE = 5_000;
+const TOPIC_V4_SWAP = '0x40e9cecb9f5f1f1c5b9c97dec2917b7ee92e57ba5563708daca94dd84ad7112f';
+
+type PoolRow = {
+  id: string; token: string; quote: string; token_is_currency0: boolean; dex: string; venue: string | null; fee: number | null;
+  tick_spacing: number | null; launchpad: string | null; hooks: string | null; created_block: string; created_at: Date;
+};
 /** Discovery limits per decoded range, so a burst of unknown pools can't stall a poll step. */
 const MAX_NEW_TOKENS_PER_RANGE = 6;
 const MAX_ORIGIN_LOOKUPS = 40;
@@ -152,30 +162,90 @@ export class Pipeline {
 
   async load(): Promise<void> {
     if (this.loaded) return;
-    const pools = await this.sql<
-      { id: string; token: string; quote: string; token_is_currency0: boolean; dex: string; venue: string | null; fee: number | null; tick_spacing: number | null; launchpad: string | null; hooks: string | null; created_block: string; created_at: Date }[]
-    >`select id, token, quote, token_is_currency0, dex, venue, fee, tick_spacing, launchpad, hooks, created_block, created_at from pools`;
-    for (const p of pools) {
-      this.pools.set(p.id, {
-        id: p.id, token: p.token as Address, quote: p.quote as Address, tokenIsCurrency0: p.token_is_currency0,
-        dex: p.dex as PoolInfo['dex'], venue: p.venue, fee: p.fee, tickSpacing: p.tick_spacing, launchpad: p.launchpad as PoolInfo['launchpad'], hooks: p.hooks as Address | null,
-        block: BigInt(p.created_block), time: Math.floor(p.created_at.getTime() / 1000),
-      });
+    // Pools: only those likely to trade (14 Dec 2026: all 116K pools plus 97K tokens no longer fit the poller's
+    // 128 MB isolate, which was reset on every load). v3/v2 pairs always (transfers to them must not be read as
+    // trader wallets), plus pools of tokens priced or created in the last POOL_ACTIVE_DAYS. Any other pool is read
+    // from the database the first time a log names it (hydratePools), before discovery. Streamed in pages.
+    for (let after = ''; ;) {
+      const rows = await this.sql<PoolRow[]>`
+        select p.id, p.token, p.quote, p.token_is_currency0, p.dex, p.venue, p.fee, p.tick_spacing, p.launchpad, p.hooks, p.created_block, p.created_at
+        from pools p left join tokens t on t.address = p.token
+        where p.id > ${after} and (p.dex in ('v3', 'v2')
+           or p.created_at > now() - ${POOL_ACTIVE_DAYS} * interval '1 day'
+           or t.price_at > now() - ${POOL_ACTIVE_DAYS} * interval '1 day'
+           or t.created_at > now() - ${POOL_ACTIVE_DAYS} * interval '1 day')
+        order by p.id limit ${LOAD_PAGE}`;
+      for (const p of rows) this.addPool(p);
+      if (rows.length < LOAD_PAGE) break;
+      after = rows.at(-1)!.id;
     }
-    const toks = await this.sql<{ address: string; decimals: number; total_supply: string; price_usd: string | null }[]>`
-      select address, decimals, total_supply, price_usd from tokens`;
-    for (const t of toks) {
-      this.tokens.set(t.address, { decimals: t.decimals, totalSupply: BigInt(t.total_supply) });
-      if (t.price_usd) this.refPrice.set(t.address, new PriceReference(Number(t.price_usd)));
+    for (let after = ''; ;) {
+      const rows = await this.sql<{ address: string; decimals: number; total_supply: string; price_usd: string | null }[]>`
+        select address, decimals, total_supply::text, price_usd::text from tokens where address > ${after} order by address limit ${LOAD_PAGE}`;
+      for (const t of rows) {
+        this.tokens.set(t.address, { decimals: t.decimals, totalSupply: BigInt(t.total_supply) });
+        if (t.price_usd) this.refPrice.set(t.address, new PriceReference(Number(t.price_usd)));
+      }
+      if (rows.length < LOAD_PAGE) break;
+      after = rows.at(-1)!.address;
     }
     const [eth] = await this.sql<{ value: { usd: number } }[]>`select value from indexer_state where key = 'eth_usd'`;
     this.ethUsd = eth?.value.usd ?? null;
-    const extra = [...new Set(pools.map((p) => p.quote).filter((q) => !k().nativeLike.has(q) && q !== k().stable))];
+    const quotes = await this.sql<{ quote: string }[]>`select distinct quote from pools`;
+    const extra = [...new Set(quotes.map((p) => p.quote).filter((q) => !k().nativeLike.has(q) && q !== k().stable))];
     if (extra.length) {
       const meta = await this.rpc.tokenMetadata(extra as Address[]);
       meta.forEach((m) => this.quotes.set(m.token, { decimals: m.decimals, usd: null, pricedAt: 0 }));
     }
     this.loaded = true;
+  }
+
+  /** Low-cardinality strings (quotes, hooks, launchpads) shared across pools, to keep the map small. */
+  private interned = new Map<string, string>();
+  private intern<T extends string | null>(v: T): T {
+    if (v === null) return v;
+    const hit = this.interned.get(v);
+    if (hit) return hit as T;
+    this.interned.set(v, v);
+    return v;
+  }
+
+  private addPool(p: PoolRow) {
+    this.pools.set(p.id, {
+      id: p.id, token: (this.intern(p.token)) as Address, quote: this.intern(p.quote) as Address, tokenIsCurrency0: p.token_is_currency0,
+      dex: this.intern(p.dex) as PoolInfo['dex'], venue: this.intern(p.venue), fee: p.fee, tickSpacing: p.tick_spacing,
+      launchpad: this.intern(p.launchpad) as PoolInfo['launchpad'], hooks: this.intern(p.hooks) as Address | null,
+      block: BigInt(p.created_block), time: Math.floor(p.created_at.getTime() / 1000),
+    });
+  }
+
+  /** Pool ids (or curve/pair addresses) the database had no row for, so each is asked about once. */
+  private notInDb = new Set<string>();
+
+  /**
+   * Read from the database the pools these logs trade on that load() left out (inactive tokens), so
+   * their swaps decode and discovery isn't asked about pools we already have.
+   */
+  private async hydratePools(logs: RawLog[]) {
+    const want = new Set<string>();
+    const montra = k().montra;
+    for (const l of logs) {
+      const t0 = l.topics[0];
+      let id: string | undefined;
+      if (t0 === TOPIC_V4_SWAP || (montra && t0 === montra.graduated)) id = l.topics[1]?.toLowerCase();
+      else if (t0 === TOPICS.ponsBuy || t0 === TOPICS.ponsSell || t0 === TOPICS.ponsGraduate || t0 === TOPICS.v3Swap || t0 === TOPICS.pancakeV3Swap || t0 === TOPICS.v2Swap) {
+        id = l.address.toLowerCase();
+      }
+      if (id && !this.pools.has(id) && !this.notInDb.has(id)) want.add(id);
+    }
+    if (!want.size) return;
+    const ids = [...want];
+    const rows = await this.sql<PoolRow[]>`
+      select id, token, quote, token_is_currency0, dex, venue, fee, tick_spacing, launchpad, hooks, created_block, created_at
+      from pools where id = any(${ids})`;
+    for (const p of rows) this.addPool(p);
+    if (this.notInDb.size > CACHE_LIMIT) this.notInDb.clear();
+    for (const id of ids) if (!this.pools.has(id)) this.notInDb.add(id);
   }
 
   /**
@@ -206,6 +276,11 @@ export class Pipeline {
       where not exists (select 1 from swaps s where s.token = t.address and s.time <= t.created_at + interval '60 seconds')`;
     for (const r of rows) await this.backfillLaunchWindow(r.address as Address, BigInt(r.created_block));
     return rows.map((r) => r.address);
+  }
+
+  /** In-memory sizes, for /health (the poller's isolate has a 128 MB cap). */
+  sizes() {
+    return { pools: this.pools.size, tokens: this.tokens.size, refPrice: this.refPrice.size, ignoredPools: this.ignoredPools.size, ignoredTokens: this.ignoredTokens.size, poolKeys: this.poolKeyCache.size, loaded: this.loaded };
   }
 
   async cursor(): Promise<bigint | null> {
@@ -257,6 +332,8 @@ export class Pipeline {
       focusToken: this.opts.onlyToken as Address | undefined,
     };
     lap('curves');
+    await this.hydratePools(logs);
+    lap('hydratePools');
     let r = decodeLogs(logs, ctx);
     if (r.unknownPools.length || r.unknownPairs.length) {
       const firstBlock = logs.reduce((m, l) => (BigInt(l.blockNumber) < m ? BigInt(l.blockNumber) : m), BigInt(logs[0]!.blockNumber));
