@@ -2,7 +2,7 @@ import { DurableObject } from 'cloudflare:workers';
 import postgres, { type Sql } from 'postgres';
 import { PAIR_SWAP_TOPICS, TOPICS, activeChain, catalogTopics, type RawLog } from '@rushr/core';
 import type { Address, Hex } from 'viem';
-import { dbUrl, type Env, useChain } from './env';
+import { dbUrl, poller, type Env, useChain } from './env';
 import { Pipeline } from './pipeline';
 import { Rpc } from './rpc';
 import { liftfunOn } from './data';
@@ -22,7 +22,7 @@ import { isPaused } from './pause';
  * and we only need them for the tokens we track.
  */
 
-type Phase = 'catalog' | 'swaps' | 'transfers' | 'finalize' | 'done';
+type Phase = 'catalog' | 'swaps' | 'transfers' | 'positions' | 'finalize' | 'done';
 
 interface State {
   phase: Phase;
@@ -35,6 +35,12 @@ interface State {
   updatedAt: number;
   counts: { logs: number; launches: number; swaps: number; transfers: number; tokens: number };
   error: string | null;
+  /**
+   * Gap mode (instance "gap", after Poller.jump): only [start, end], which live indexing skipped. Transfers and
+   * finalize cover just the tokens launched or traded in the gap, positions of those tokens' traders are replayed
+   * in chain order (gap swaps landed after newer live ones), and the indexer_state 'gap' row is cleared at the end.
+   */
+  gap?: { fromTime: number };
 }
 
 const BUDGET_MS = 25_000;
@@ -87,7 +93,7 @@ export class Backfiller extends DurableObject<Env> {
     return { sql: this.sql!, rpc: this.rpc!, pipeline: this.pipeline };
   }
 
-  async start(fromBlock = 0): Promise<State> {
+  async start(fromBlock = 0, opts: { to?: bigint; gap?: { fromTime: number } } = {}): Promise<State> {
     const { rpc } = this.init();
     const existing = await this.ctx.storage.get<State>('state');
     if (existing && existing.phase !== 'done') {
@@ -97,7 +103,8 @@ export class Backfiller extends DurableObject<Env> {
       if (existing.phase === 'swaps' && BigInt(existing.cursor) < BigInt(existing.start)) existing.cursor = existing.start;
       await this.ctx.storage.put('state', existing);
     } else {
-      const head = await rpc.blockNumber();
+      const head = opts.to ?? (await rpc.blockNumber());
+      if (opts.gap) await this.ctx.storage.deleteAll();
       await this.ctx.storage.put<State>('state', {
         phase: 'catalog',
         cursor: String(fromBlock),
@@ -107,6 +114,7 @@ export class Backfiller extends DurableObject<Env> {
         updatedAt: Date.now(),
         counts: { logs: 0, launches: 0, swaps: 0, transfers: 0, tokens: 0 },
         error: null,
+        ...(opts.gap ? { gap: opts.gap } : {}),
       });
     }
     await this.ctx.storage.put('running', true);
@@ -465,8 +473,8 @@ export class Backfiller extends DurableObject<Env> {
     const progress =
       s.phase === 'catalog' || s.phase === 'swaps'
         ? `${s.phase} ${(((Number(s.cursor) - start) / Math.max(1, end - start)) * 100).toFixed(1)}%`
-        : s.phase === 'transfers'
-          ? `${s.cursor} / ${s.counts.tokens} tokens`
+        : s.phase === 'transfers' || s.phase === 'positions'
+          ? `${s.phase} ${s.cursor} / ${s.counts.tokens} tokens`
           : s.phase;
     return { ...s, running, progress };
   }
@@ -568,6 +576,11 @@ export class Backfiller extends DurableObject<Env> {
       s.counts.logs += r.logs;
       s.counts.launches += r.launches;
       s.cursor = (to + 1n).toString();
+      if (s.gap && r.newTokens.length) {
+        await this.addGapTokens(r.newTokens);
+        // The live poller loaded its token list before these existed: hand them over so it indexes them from here.
+        for (const t of r.newTokens) await poller(this.env).adopt(t).catch((err) => console.warn('gap: adopt failed', t, String(err)));
+      }
       if (to >= end) {
         // Swaps only from the job's start: pools created earlier are covered from there on.
         const first = BigInt(await this.firstPoolBlock(sql));
@@ -579,18 +592,72 @@ export class Backfiller extends DurableObject<Env> {
 
     if (s.phase === 'swaps') {
       const from = BigInt(s.cursor);
-      const to = from + SWAP_WINDOW - 1n > end ? end : from + SWAP_WINDOW - 1n;
+      // Gap windows are smaller: the gap is the busy stretch that stalled live indexing.
+      const window = s.gap ? SWAP_WINDOW / 4n : SWAP_WINDOW;
+      const to = from + window - 1n > end ? end : from + window - 1n;
       const logs = await this.windowLogs(sql, rpc, from, to);
       const r = await pipeline.backfillLogs(logs);
       s.counts.logs += r.logs;
       s.counts.swaps += r.swaps;
       s.counts.launches += r.launches;
       s.cursor = (to + 1n).toString();
+      if (s.gap) await this.addGapTokens([...r.newTokens, ...(r.touched ?? [])]);
       if (to >= end) {
         const [row] = await sql<{ n: number }[]>`select count(*)::int as n from tokens`;
         Object.assign(s, { phase: 'transfers', cursor: '0' });
-        s.counts.tokens = row?.n ?? 0;
+        s.counts.tokens = s.gap ? (await this.gapTokens()).length : (row?.n ?? 0);
       }
+      return;
+    }
+
+    if (s.gap && s.phase === 'transfers') {
+      // Each gap token's transfers over the gap only (earlier and later ones are already indexed).
+      const offset = Number(s.cursor);
+      const batch = (await this.gapTokens()).slice(offset, offset + TRANSFER_CONCURRENCY);
+      if (!batch.length) {
+        Object.assign(s, { phase: 'positions', cursor: '0' });
+        return;
+      }
+      const start = BigInt(s.start);
+      const added = await Promise.all(batch.map((t) => pipeline.backfillTransfers(t as Address, start, end)));
+      s.counts.transfers += added.reduce((a, b) => a + b, 0);
+      s.cursor = String(offset + batch.length);
+      return;
+    }
+
+    if (s.phase === 'positions') {
+      // Replay, in chain order, every position on a gap token traded since the gap began (gap swaps were
+      // applied after newer live ones, so average cost and realized PnL need a recompute).
+      const offset = Number(s.cursor);
+      const batch = (await this.gapTokens()).slice(offset, offset + 10);
+      if (!batch.length) {
+        s.phase = 'finalize';
+        return;
+      }
+      const since = new Date((s.gap?.fromTime ?? 0) * 1000);
+      const pairs = await sql<{ wallet: string; token: string }[]>`
+        select distinct trader as wallet, token from swaps
+        where token = any(${batch}) and time >= ${since} and usd is not null and token_amount > 0`;
+      await pipeline.recomputePositions(pairs);
+      s.cursor = String(offset + batch.length);
+      return;
+    }
+
+    if (s.gap && s.phase === 'finalize') {
+      const tokens = await this.gapTokens();
+      for (let i = 0; i < tokens.length; i += 500) {
+        const chunk = tokens.slice(i, i + 500);
+        await sql`update tokens t set
+            holders = (select count(*) from balances b where b.token = t.address and b.amount > 0),
+            volume_24h_usd = (select coalesce(sum(usd), 0) from swaps w where w.token = t.address and w.time > now() - interval '24 hours')
+          where t.address = any(${chunk})`;
+        for (let j = 0; j < chunk.length; j += 100) {
+          await this.env.ENRICH_QUEUE.sendBatch(chunk.slice(j, j + 100).map((t) => ({ body: { kind: 'token-signals' as const, token: t } })));
+        }
+      }
+      // The gap is filled: the season freeze (index.ts) may now trust the swaps table again.
+      await sql`delete from indexer_state where key = 'gap'`;
+      s.phase = 'done';
       return;
     }
 
@@ -627,6 +694,19 @@ export class Backfiller extends DurableObject<Env> {
       }
       s.phase = 'done';
     }
+  }
+
+  /**
+   * Tokens launched or traded in the gap (gap mode): one storage key each ("gt:<address>"), since a single
+   * value is capped at 128 KiB. Listed in key order, which is stable once the swaps phase has ended.
+   */
+  private async gapTokens(): Promise<string[]> {
+    return [...(await this.ctx.storage.list({ prefix: 'gt:' })).keys()].map((k) => k.slice(3));
+  }
+
+  private async addGapTokens(tokens: string[]) {
+    const keys = [...new Set(tokens.map((t) => `gt:${t.toLowerCase()}`))];
+    for (let i = 0; i < keys.length; i += 128) await this.ctx.storage.put(Object.fromEntries(keys.slice(i, i + 128).map((k) => [k, 1])));
   }
 
   private async firstPoolBlock(sql: Sql): Promise<string> {

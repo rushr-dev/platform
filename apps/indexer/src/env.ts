@@ -105,6 +105,9 @@ export const poolHistory = (env: Env) => env.BACKFILLER.get(env.BACKFILLER.idFro
 /** Positions rebuild (a Backfiller instance of its own). */
 export const positionsJob = (env: Env) => env.BACKFILLER.get(env.BACKFILLER.idFromName('positions'), { locationHint: 'apac' });
 
+/** Gap backfill after a jump to live (Poller.jump): swaps, launches and transfers of the skipped blocks. */
+export const gapJob = (env: Env) => env.BACKFILLER.get(env.BACKFILLER.idFromName('gap'), { locationHint: 'apac' });
+
 /** Full-history holder backfill queue (a Backfiller instance of its own), next to the database. */
 export const holderHistory = (env: Env) => env.BACKFILLER.get(env.BACKFILLER.idFromName('holders'), { locationHint: 'apac' });
 

@@ -8,7 +8,7 @@ import { applyQHooks, applyQHooksMarkets, fetchQHooksLaunches, fetchQHooksMarket
 import { LAUNCHPADS } from '@rushr/core';
 import { cors } from 'hono/cors';
 import postgres from 'postgres';
-import { dbUrl, holderHistory, poolHistory, positionsJob, poller as pollerOf, type Env, type EnrichMessage, useChain } from './env';
+import { dbUrl, gapJob, holderHistory, poolHistory, positionsJob, poller as pollerOf, type Env, type EnrichMessage, useChain } from './env';
 import { liftfunOn, refreshWalletPnl } from './data';
 import { checkGraduations, updateCurveProgress } from './curves';
 import { Rpc } from './rpc';
@@ -261,6 +261,30 @@ app.post('/admin/backfill/:action', async (c) => {
   if (action === 'reset') return c.json(await job.reset());
   return c.json({ error: 'unknown action' }, 400);
 });
+// Jump to live (an outage too long to catch up on): the poller moves to the chain head and the skipped blocks
+// are filled by the gap backfill (swaps, launches, transfers of tokens in the gap, then positions). The season
+// freeze waits until the gap is filled. GET /admin/gap shows progress.
+app.post('/admin/poller/jump', async (c) => {
+  if (await isPaused(c.env)) return c.json({ error: 'indexer is paused: POST /admin/indexer/resume' }, 409);
+  try {
+    const gap = await pollerOf(c.env).jump();
+    const job = await gapJob(c.env).start(Number(gap.from), { to: BigInt(gap.to), gap: { fromTime: gap.fromTime } });
+    return c.json({ gap, job });
+  } catch (err) {
+    return c.json({ error: String(err instanceof Error ? err.message : err) }, 409);
+  }
+});
+app.get('/admin/gap', async (c) => c.json(await gapJob(c.env).status()));
+app.post('/admin/gap/:action{start|stop}', async (c) => {
+  const job = gapJob(c.env);
+  if (c.req.param('action') === 'stop') return c.json(await job.stop());
+  // Resume after a stop or error (an unfinished job continues from its cursor). Never starts a new one: that
+  // would be a full-history backfill from block 0. New gaps come from /admin/poller/jump.
+  const s = await job.status();
+  if (!s || s.phase === 'done' || !s.gap) return c.json({ error: 'no unfinished gap backfill' }, 409);
+  return c.json(await job.start(Number(s.start)));
+});
+
 app.get('/admin/backfill', async (c) => {
   const job = c.env.BACKFILLER.get(c.env.BACKFILLER.idFromName('main'));
   return c.json(await job.status());
@@ -662,7 +686,10 @@ export default {
           // Only once this chain is indexed past the season's end: a lagging indexer would freeze a board missing the
           // last trades (13 Dec 2026: Robinhood was 3.5 days behind the day before Season 0 closed). Until then, retry.
           const [cur] = await sql<{ value: { block: string } }[]>`select value from indexer_state where key = 'cursor'`;
-          const block = cur ? await new Rpc(env.RPC_URL).call<{ timestamp: string } | null>('eth_getBlockByNumber', [`0x${BigInt(cur.value.block).toString(16)}`, false]) : null;
+          // After a jump to live (Poller.jump) the cursor is at head but the skipped blocks are still being filled.
+          const [gap] = await sql<{ value: { from: string; to: string } }[]>`select value from indexer_state where key = 'gap'`;
+          if (gap) console.log(`seasons ${due.map((d) => d.id).join(', ')} ended; waiting to freeze until the gap backfill (${gap.value.from}-${gap.value.to}) is done`);
+          const block = cur && !gap ? await new Rpc(env.RPC_URL).call<{ timestamp: string } | null>('eth_getBlockByNumber', [`0x${BigInt(cur.value.block).toString(16)}`, false]) : null;
           const indexedTo = block ? Number(BigInt(block.timestamp)) * 1000 : 0;
           for (const { id, ends_at } of due) {
             if (indexedTo < ends_at.getTime() + 2 * 60_000) {

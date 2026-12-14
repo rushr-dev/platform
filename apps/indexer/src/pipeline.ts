@@ -365,8 +365,10 @@ export class Pipeline {
                  on conflict (key) do update set value = excluded.value, updated_at = now()`;
       }
       if (cursorTo !== null && !this.opts.historical) {
+        // Never moves backwards: a step that finishes after a jump to live (Poller.jump) must not rewind the cursor.
         await tx`insert into indexer_state (key, value) values ('cursor', ${tx.json({ block: cursorTo.toString() })})
-                 on conflict (key) do update set value = excluded.value, updated_at = now()`;
+                 on conflict (key) do update set value = excluded.value, updated_at = now()
+                 where (indexer_state.value->>'block')::bigint < (excluded.value->>'block')::bigint`;
       }
     });
     lap('commit');
@@ -965,7 +967,7 @@ export class Pipeline {
       return ba === bb ? Number(BigInt(a.logIndex) - BigInt(b.logIndex)) : ba < bb ? -1 : 1;
     });
     const stats = await this.process(ordered, null);
-    return { logs: ordered.length, launches: stats.launches, swaps: stats.swaps, newTokens: stats.newTokens };
+    return { logs: ordered.length, launches: stats.launches, swaps: stats.swaps, newTokens: stats.newTokens, touched: stats.touched };
   }
 
   /** Backfill: a token's full Transfer history up to `to`, so balances and holder counts are complete. */

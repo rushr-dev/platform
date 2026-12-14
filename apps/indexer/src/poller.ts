@@ -213,6 +213,40 @@ export class ChainPoller extends DurableObject<Env> {
     await this.start();
   }
 
+  /**
+   * Jump to live: move the cursor to the chain head and record the skipped blocks as a gap (indexer_state
+   * 'gap'), for the gap backfill (Backfiller, instance "gap") to fill with swaps, launches and transfers.
+   * For an outage too long to catch up on (11-14 Dec 2026: 1M+ blocks behind, busy ranges reset the isolate).
+   * A step still in flight can't rewind the cursor (cursor writes only move forward, pipeline.ts).
+   */
+  async jump(): Promise<{ from: string; to: string; fromTime: number }> {
+    const pipeline = this.init();
+    const [open] = await this.sql!<{ key: string }[]>`select key from indexer_state where key = 'gap'`;
+    if (open) throw new Error('a gap backfill is still open; finish it first (GET /admin/gap)');
+    await this.stop();
+    const rpc = new Rpc(this.env.RPC_URL);
+    const old = await pipeline.cursor();
+    if (old === null) throw new Error('no cursor to jump from');
+    const head = (await rpc.blockNumber()) - BigInt(activeChain().confirmations);
+    if (head <= old) throw new Error(`nothing to jump: cursor ${old} is at head ${head}`);
+    const block = await rpc.call<{ timestamp: string } | null>('eth_getBlockByNumber', [`0x${(old + 1n).toString(16)}`, false]);
+    const gap = { from: (old + 1n).toString(), to: head.toString(), fromTime: block ? Number(BigInt(block.timestamp)) : 0, at: new Date().toISOString() };
+    const sql = this.sql!;
+    await sql.begin(async (tx) => {
+      // One gap at a time: an unfinished one still has blocks missing, and its backfill has a fixed end.
+      const [prev] = await tx<{ value: typeof gap }[]>`select value from indexer_state where key = 'gap' for update`;
+      if (prev) throw new Error(`a gap backfill is still open (${prev.value.from}-${prev.value.to}); finish it first`);
+      await tx`insert into indexer_state (key, value) values ('gap', ${tx.json(gap)})`;
+      await tx`update indexer_state set value = ${tx.json({ block: head.toString() })}, updated_at = now() where key = 'cursor'`;
+    });
+    await this.ctx.storage.delete(['attempt', 'range', 'stage']);
+    await this.ctx.storage.put('lastError', { at: new Date().toISOString(), message: `jumped to live: blocks ${gap.from}-${gap.to} left to the gap backfill` });
+    await this.ctx.storage.put('enabled', true);
+    await this.ctx.storage.setAlarm(Date.now() + 100);
+    console.warn(`poller jumped ${old} -> ${head}; gap ${gap.from}-${gap.to}`);
+    return { from: gap.from, to: gap.to, fromTime: gap.fromTime };
+  }
+
   /** Dev: index launch windows for tokens discovered mid-life, then queue their signals. */
   async backfillLaunches(): Promise<number> {
     const pipeline = this.init();
