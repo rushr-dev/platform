@@ -44,6 +44,8 @@ interface State {
 }
 
 const BUDGET_MS = 25_000;
+/** Gap backfill pauses while the live cursor is older than this (seconds). */
+const GAP_YIELD_S = 60;
 const CATALOG_RANGE = 200_000n;
 const SWAP_WINDOW = 200_000n;
 /** Pool ids / curve addresses per getLogs filter. */
@@ -464,7 +466,7 @@ export class Backfiller extends DurableObject<Env> {
     await this.ctx.storage.deleteAll();
   }
 
-  async status(): Promise<(State & { running: boolean; progress: string }) | null> {
+  async status(): Promise<(State & { running: boolean; progress: string; yielded: { at: string; cursorAgeS: number } | null }) | null> {
     const s = await this.ctx.storage.get<State>('state');
     if (!s) return null;
     const running = (await this.ctx.storage.get<boolean>('running')) ?? false;
@@ -476,7 +478,7 @@ export class Backfiller extends DurableObject<Env> {
         : s.phase === 'transfers' || s.phase === 'positions'
           ? `${s.phase} ${s.cursor} / ${s.counts.tokens} tokens`
           : s.phase;
-    return { ...s, running, progress };
+    return { ...s, running, progress, yielded: (await this.ctx.storage.get<{ at: string; cursorAgeS: number }>('yielded')) ?? null };
   }
 
   override async alarm(): Promise<void> {
@@ -546,6 +548,17 @@ export class Backfiller extends DurableObject<Env> {
     if (!(await this.ctx.storage.get<boolean>('running'))) return;
     const s = await this.ctx.storage.get<State>('state');
     if (!s || s.phase === 'done') return;
+    if (s.gap) {
+      // Live indexing comes first: while its cursor hasn't moved for a minute (slow steps under the gap's database
+      // load, 14 Dec 2026), stand back and look again shortly.
+      const [cur] = await this.init().sql<{ age: number }[]>`
+        select extract(epoch from now() - updated_at)::float8 as age from indexer_state where key = 'cursor'`;
+      if (cur && cur.age > GAP_YIELD_S) {
+        await this.ctx.storage.put('yielded', { at: new Date().toISOString(), cursorAgeS: Math.round(cur.age) });
+        await this.ctx.storage.setAlarm(Date.now() + 20_000);
+        return;
+      }
+    }
     const started = Date.now();
     try {
       while (Date.now() - started < BUDGET_MS && (s.phase as Phase) !== 'done') {
