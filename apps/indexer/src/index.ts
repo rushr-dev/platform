@@ -197,6 +197,30 @@ app.post('/admin/poller-legacy/stop', async (c) => {
   return c.json({ stopped: true });
 });
 
+// Jump to live (an outage too long to catch up on): the poller moves to the chain head and the skipped blocks
+// are filled by the gap backfill (swaps, launches, transfers of tokens in the gap, then positions). The season
+// freeze waits until the gap is filled. GET /admin/gap shows progress.
+app.post('/admin/poller/jump', async (c) => {
+  if (await isPaused(c.env)) return c.json({ error: 'indexer is paused: POST /admin/indexer/resume' }, 409);
+  try {
+    const gap = await pollerOf(c.env).jump();
+    const job = await gapJob(c.env).start(Number(gap.from), { to: BigInt(gap.to), gap: { fromTime: gap.fromTime } });
+    return c.json({ gap, job });
+  } catch (err) {
+    return c.json({ error: String(err instanceof Error ? err.message : err) }, 409);
+  }
+});
+app.get('/admin/gap', async (c) => c.json(await gapJob(c.env).status()));
+app.post('/admin/gap/:action{start|stop}', async (c) => {
+  const job = gapJob(c.env);
+  if (c.req.param('action') === 'stop') return c.json(await job.stop());
+  // Resume after a stop or error (an unfinished job continues from its cursor). Never starts a new one: that
+  // would be a full-history backfill from block 0. New gaps come from /admin/poller/jump.
+  const s = await job.status();
+  if (!s || s.phase === 'done' || !s.gap) return c.json({ error: 'no unfinished gap backfill' }, 409);
+  return c.json(await job.start(Number(s.start)));
+});
+
 // Dev controls for the poller.
 app.post('/admin/poller/:action', async (c) => {
   const poller = pollerOf(c.env);
@@ -261,30 +285,6 @@ app.post('/admin/backfill/:action', async (c) => {
   if (action === 'reset') return c.json(await job.reset());
   return c.json({ error: 'unknown action' }, 400);
 });
-// Jump to live (an outage too long to catch up on): the poller moves to the chain head and the skipped blocks
-// are filled by the gap backfill (swaps, launches, transfers of tokens in the gap, then positions). The season
-// freeze waits until the gap is filled. GET /admin/gap shows progress.
-app.post('/admin/poller/jump', async (c) => {
-  if (await isPaused(c.env)) return c.json({ error: 'indexer is paused: POST /admin/indexer/resume' }, 409);
-  try {
-    const gap = await pollerOf(c.env).jump();
-    const job = await gapJob(c.env).start(Number(gap.from), { to: BigInt(gap.to), gap: { fromTime: gap.fromTime } });
-    return c.json({ gap, job });
-  } catch (err) {
-    return c.json({ error: String(err instanceof Error ? err.message : err) }, 409);
-  }
-});
-app.get('/admin/gap', async (c) => c.json(await gapJob(c.env).status()));
-app.post('/admin/gap/:action{start|stop}', async (c) => {
-  const job = gapJob(c.env);
-  if (c.req.param('action') === 'stop') return c.json(await job.stop());
-  // Resume after a stop or error (an unfinished job continues from its cursor). Never starts a new one: that
-  // would be a full-history backfill from block 0. New gaps come from /admin/poller/jump.
-  const s = await job.status();
-  if (!s || s.phase === 'done' || !s.gap) return c.json({ error: 'no unfinished gap backfill' }, 409);
-  return c.json(await job.start(Number(s.start)));
-});
-
 app.get('/admin/backfill', async (c) => {
   const job = c.env.BACKFILLER.get(c.env.BACKFILLER.idFromName('main'));
   return c.json(await job.status());
