@@ -37,8 +37,8 @@ interface State {
   error: string | null;
   /** Gap transfers: a busy token read in block chunks (token, next block, chunk size). */
   sub?: { token: string; block: string; step: string };
-  /** Gap positions: traders of the current token batch already recomputed. */
-  pairsDone?: number;
+  /** Gap positions: the last trader recomputed on the current token (traders go in address order). */
+  lastTrader?: string;
   /**
    * Gap mode (instance "gap", after Poller.jump): only [start, end], which live indexing skipped. Transfers and
    * finalize cover just the tokens launched or traded in the gap, positions of those tokens' traders are replayed
@@ -63,7 +63,7 @@ const TRANSFER_CONCURRENCY = 6;
  */
 const GAP_HEAVY_SWAPS = 2_000;
 /** Gap positions are recomputed this many (trader, token) pairs per step, so a hot token's batch saves as it goes. */
-const GAP_POSITIONS_PAGE = 200;
+const GAP_POSITIONS_PAGE = 100;
 const TRANSFER_TOPIC = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef' as Hex;
 const V4_SWAP = '0x40e9cecb9f5f1f1c5b9c97dec2917b7ee92e57ba5563708daca94dd84ad7112f' as Hex;
 /** Pool-history backfill: how far back a newly discovered pool's swaps are replayed (charts + 24h stats). */
@@ -680,26 +680,26 @@ export class Backfiller extends DurableObject<Env> {
 
     if (s.phase === 'positions') {
       // Replay, in chain order, every position on a gap token traded since the gap began (gap swaps were
-      // applied after newer live ones, so average cost and realized PnL need a recompute).
+      // applied after newer live ones, so average cost and realized PnL need a recompute). One token at a time,
+      // a page of its traders per step: a hot token's trader list re-read per step was heavy enough to stall
+      // live indexing (16 Dec 2026).
       const offset = Number(s.cursor);
-      const batch = (await this.gapTokens()).slice(offset, offset + 10);
-      if (!batch.length) {
+      const token = (await this.gapTokens())[offset];
+      if (!token) {
         s.phase = 'finalize';
         return;
       }
       const since = new Date((s.gap?.fromTime ?? 0) * 1000);
-      const pairs = await sql<{ wallet: string; token: string }[]>`
-        select distinct trader as wallet, token from swaps
-        where token = any(${batch}) and time >= ${since} and usd is not null and token_amount > 0
-        order by token, wallet`;
-      // A page at a time: one hot token has thousands of traders, more than one alarm can replay (16 Dec 2026).
-      const done = s.pairsDone ?? 0;
-      const page = pairs.slice(done, done + GAP_POSITIONS_PAGE);
-      await pipeline.recomputePositions(page);
-      if (done + page.length >= pairs.length) {
-        delete s.pairsDone;
-        s.cursor = String(offset + batch.length);
-      } else s.pairsDone = done + page.length;
+      const traders = await sql<{ wallet: string }[]>`
+        select distinct trader as wallet from swaps
+        where token = ${token} and time >= ${since} and usd is not null and token_amount > 0
+          and trader > ${s.lastTrader ?? ''}
+        order by trader limit ${GAP_POSITIONS_PAGE}`;
+      await pipeline.recomputePositions(traders.map((t) => ({ wallet: t.wallet, token })));
+      if (traders.length < GAP_POSITIONS_PAGE) {
+        delete s.lastTrader;
+        s.cursor = String(offset + 1);
+      } else s.lastTrader = traders.at(-1)!.wallet;
       return;
     }
 
