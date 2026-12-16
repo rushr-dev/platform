@@ -65,15 +65,15 @@ const TRANSFER_CONCURRENCY = 6;
  */
 const GAP_HEAVY_SWAPS = 2_000;
 /** Gap positions are recomputed this many (trader, token) pairs per step, so a hot token's batch saves as it goes. */
-const GAP_POSITIONS_PAGE = 100;
+const GAP_POSITIONS_PAGE = 25;
 /** After a full page (a hot token), the gap job rests this long so live indexing gets the database. */
 const GAP_POSITIONS_REST_MS = 3_000;
 /**
- * Gap positions skip (wallet, token) pairs with more trades than this: arb bots with up to 1.2M trades on one token
+ * Gap positions skip (wallet, token) pairs with more trades than this: arb bots (up to 1.2M trades on one token)
  * can't be replayed in one transaction, and the attempt held position locks live indexing needed (16 Dec 2026).
  * Their positions keep the values the gap swaps wrote (applied out of order, so average cost is approximate).
  */
-const GAP_MAX_PAIR_TRADES = 20_000;
+const GAP_MAX_PAIR_TRADES = 2_000;
 const TRANSFER_TOPIC = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef' as Hex;
 const V4_SWAP = '0x40e9cecb9f5f1f1c5b9c97dec2917b7ee92e57ba5563708daca94dd84ad7112f' as Hex;
 /** Pool-history backfill: how far back a newly discovered pool's swaps are replayed (charts + 24h stats). */
