@@ -35,6 +35,8 @@ interface State {
   updatedAt: number;
   counts: { logs: number; launches: number; swaps: number; transfers: number; tokens: number };
   error: string | null;
+  /** Gap transfers: a busy token read in block chunks (token, next block, chunk size). */
+  sub?: { token: string; block: string; step: string };
   /**
    * Gap mode (instance "gap", after Poller.jump): only [start, end], which live indexing skipped. Transfers and
    * finalize cover just the tokens launched or traded in the gap, positions of those tokens' traders are replayed
@@ -53,6 +55,11 @@ const GAP_SWAP_WINDOW = 5_000n;
 /** Pool ids / curve addresses per getLogs filter. */
 const FILTER_CHUNK = 100;
 const TRANSFER_CONCURRENCY = 6;
+/**
+ * Gap tokens with more swaps than this in the gap get their transfers read alone, in block chunks sized for about
+ * this many swaps each: one hot token's whole-gap transfer history overran the isolate (16 Dec 2026).
+ */
+const GAP_HEAVY_SWAPS = 2_000;
 const TRANSFER_TOPIC = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef' as Hex;
 const V4_SWAP = '0x40e9cecb9f5f1f1c5b9c97dec2917b7ee92e57ba5563708daca94dd84ad7112f' as Hex;
 /** Pool-history backfill: how far back a newly discovered pool's swaps are replayed (charts + 24h stats). */
@@ -628,15 +635,42 @@ export class Backfiller extends DurableObject<Env> {
     if (s.gap && s.phase === 'transfers') {
       // Each gap token's transfers over the gap only (earlier and later ones are already indexed).
       const offset = Number(s.cursor);
+      const start = BigInt(s.start);
+      if (s.sub) {
+        // A busy token, one block chunk per step.
+        const from = BigInt(s.sub.block);
+        const to = from + BigInt(s.sub.step) - 1n > end ? end : from + BigInt(s.sub.step) - 1n;
+        s.counts.transfers += await pipeline.backfillTransfers(s.sub.token as Address, from, to);
+        if (to >= end) {
+          delete s.sub;
+          s.cursor = String(offset + 1);
+        } else s.sub.block = (to + 1n).toString();
+        return;
+      }
       const batch = (await this.gapTokens()).slice(offset, offset + TRANSFER_CONCURRENCY);
       if (!batch.length) {
         Object.assign(s, { phase: 'positions', cursor: '0' });
         return;
       }
-      const start = BigInt(s.start);
-      const added = await Promise.all(batch.map((t) => pipeline.backfillTransfers(t as Address, start, end)));
+      const since = new Date((s.gap?.fromTime ?? 0) * 1000);
+      const busy = new Map(
+        (await sql<{ token: string; n: number }[]>`
+          select token, count(*)::int as n from swaps
+          where token = any(${batch}) and time >= ${since} and block <= ${s.end}
+          group by token`).map((r) => [r.token, r.n]),
+      );
+      const heavy = batch.findIndex((t) => (busy.get(t) ?? 0) > GAP_HEAVY_SWAPS);
+      if (heavy === 0) {
+        const span = end - start + 1n;
+        const step = (span * BigInt(GAP_HEAVY_SWAPS)) / BigInt(busy.get(batch[0]!)!);
+        s.sub = { token: batch[0]!, block: s.start, step: (step < 1_000n ? 1_000n : step).toString() };
+        console.log('gap: busy token in chunks', batch[0], busy.get(batch[0]!), s.sub.step);
+        return;
+      }
+      const light = heavy < 0 ? batch : batch.slice(0, heavy);
+      const added = await Promise.all(light.map((t) => pipeline.backfillTransfers(t as Address, start, end)));
       s.counts.transfers += added.reduce((a, b) => a + b, 0);
-      s.cursor = String(offset + batch.length);
+      s.cursor = String(offset + light.length);
       return;
     }
 
