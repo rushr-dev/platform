@@ -125,6 +125,28 @@
         "WALLET_TRADES_ENABLED": "1",
         "MEDIA_UPLOADS_ENABLED": "0"
       }
+    },
+    // Solana (internal chain id 792703809), read-only, Phase 1: pump.fun + PumpSwap from logsSubscribe (src/solana/).
+    // Its own entry point (no EVM ingest code is bundled), Durable Object, database and secrets. Not deployed yet.
+    // Secrets (wrangler secret put … --env solana): DATABASE_URL (its own Neon database, same migrations),
+    // SOLANA_RPC_URL and SOLANA_WS_URL (Helius or another provider), ADMIN_TOKEN.
+    // SOLANA_INGEST is the feature flag: anything but "1" serves the API and never subscribes.
+    "solana": {
+      "name": "rushr-indexer-solana",
+      "main": "src/solana/index.ts",
+      "routes": [{ "pattern": "api-solana.rushr.trade", "custom_domain": true }],
+      "workers_dev": false,
+      "preview_urls": false,
+      "durable_objects": {
+        "bindings": [{ "name": "CHAIN_POLLER", "class_name": "SolanaPoller" }]
+      },
+      "migrations": [{ "tag": "v1", "new_sqlite_classes": ["SolanaPoller"] }],
+      "triggers": { "crons": ["* * * * *"] },
+      "vars": {
+        "CHAIN_ID": "792703809",
+        "SOLANA_INGEST": "1",
+        "PYTH_HERMES_URL": "https://hermes.pyth.network"
+      }
     }
   }
 }

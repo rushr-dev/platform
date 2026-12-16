@@ -47,7 +47,8 @@ export async function tokenSummaries(sql: Sql, where: { addresses?: string[] } =
 }
 
 /** Launchpads whose tokens trade on a bonding curve before graduating. */
-export const CURVE_LAUNCHPADS = ['pons', 'liftfun', 'qhooks', 'montra'];
+// 'pump' is pump.fun on the Solana indexer (its own database): no Robinhood or Elysium token has that launchpad.
+export const CURVE_LAUNCHPADS = ['pons', 'liftfun', 'qhooks', 'montra', 'pump'];
 /**
  * Curve launchpads whose progress we keep current, so they can show in Almost bonded. lift.fun's
  * progress only updates while LIFTFUN_ENABLED=1; otherwise a frozen value would leave stale cards there.
