@@ -39,6 +39,8 @@ interface State {
   sub?: { token: string; block: string; step: string };
   /** Gap positions: the last trader recomputed on the current token (traders go in address order). */
   lastTrader?: string;
+  /** Gap positions: bot positions left as they were (over GAP_MAX_PAIR_TRADES trades). */
+  skippedPairs?: number;
   /**
    * Gap mode (instance "gap", after Poller.jump): only [start, end], which live indexing skipped. Transfers and
    * finalize cover just the tokens launched or traded in the gap, positions of those tokens' traders are replayed
@@ -66,6 +68,12 @@ const GAP_HEAVY_SWAPS = 2_000;
 const GAP_POSITIONS_PAGE = 100;
 /** After a full page (a hot token), the gap job rests this long so live indexing gets the database. */
 const GAP_POSITIONS_REST_MS = 3_000;
+/**
+ * Gap positions skip (wallet, token) pairs with more trades than this: arb bots with up to 1.2M trades on one token
+ * can't be replayed in one transaction, and the attempt held position locks live indexing needed (16 Dec 2026).
+ * Their positions keep the values the gap swaps wrote (applied out of order, so average cost is approximate).
+ */
+const GAP_MAX_PAIR_TRADES = 20_000;
 const TRANSFER_TOPIC = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef' as Hex;
 const V4_SWAP = '0x40e9cecb9f5f1f1c5b9c97dec2917b7ee92e57ba5563708daca94dd84ad7112f' as Hex;
 /** Pool-history backfill: how far back a newly discovered pool's swaps are replayed (charts + 24h stats). */
@@ -702,7 +710,17 @@ export class Backfiller extends DurableObject<Env> {
       const traders = await sql<{ wallet: string }[]>`
         select wallet from positions
         where token = ${token} and last_trade_at >= ${since} and wallet > ${s.lastTrader ?? ''}
+          and buys + sells <= ${GAP_MAX_PAIR_TRADES}
         order by wallet limit ${GAP_POSITIONS_PAGE}`;
+      if (!s.lastTrader) {
+        const [b] = await sql<{ n: number }[]>`
+          select count(*)::int as n from positions
+          where token = ${token} and last_trade_at >= ${since} and buys + sells > ${GAP_MAX_PAIR_TRADES}`;
+        if (b?.n) {
+          s.skippedPairs = (s.skippedPairs ?? 0) + b.n;
+          console.log('gap: skipped bot positions', token, b.n);
+        }
+      }
       await pipeline.recomputePositions(traders.map((t) => ({ wallet: t.wallet, token })));
       this.rest = traders.length === GAP_POSITIONS_PAGE;
       if (traders.length < GAP_POSITIONS_PAGE) {
