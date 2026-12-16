@@ -37,6 +37,8 @@ interface State {
   error: string | null;
   /** Gap transfers: a busy token read in block chunks (token, next block, chunk size). */
   sub?: { token: string; block: string; step: string };
+  /** Gap positions: traders of the current token batch already recomputed. */
+  pairsDone?: number;
   /**
    * Gap mode (instance "gap", after Poller.jump): only [start, end], which live indexing skipped. Transfers and
    * finalize cover just the tokens launched or traded in the gap, positions of those tokens' traders are replayed
@@ -60,6 +62,8 @@ const TRANSFER_CONCURRENCY = 6;
  * this many swaps each: one hot token's whole-gap transfer history overran the isolate (16 Dec 2026).
  */
 const GAP_HEAVY_SWAPS = 2_000;
+/** Gap positions are recomputed this many (trader, token) pairs per step, so a hot token's batch saves as it goes. */
+const GAP_POSITIONS_PAGE = 200;
 const TRANSFER_TOPIC = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef' as Hex;
 const V4_SWAP = '0x40e9cecb9f5f1f1c5b9c97dec2917b7ee92e57ba5563708daca94dd84ad7112f' as Hex;
 /** Pool-history backfill: how far back a newly discovered pool's swaps are replayed (charts + 24h stats). */
@@ -686,9 +690,16 @@ export class Backfiller extends DurableObject<Env> {
       const since = new Date((s.gap?.fromTime ?? 0) * 1000);
       const pairs = await sql<{ wallet: string; token: string }[]>`
         select distinct trader as wallet, token from swaps
-        where token = any(${batch}) and time >= ${since} and usd is not null and token_amount > 0`;
-      await pipeline.recomputePositions(pairs);
-      s.cursor = String(offset + batch.length);
+        where token = any(${batch}) and time >= ${since} and usd is not null and token_amount > 0
+        order by token, wallet`;
+      // A page at a time: one hot token has thousands of traders, more than one alarm can replay (16 Dec 2026).
+      const done = s.pairsDone ?? 0;
+      const page = pairs.slice(done, done + GAP_POSITIONS_PAGE);
+      await pipeline.recomputePositions(page);
+      if (done + page.length >= pairs.length) {
+        delete s.pairsDone;
+        s.cursor = String(offset + batch.length);
+      } else s.pairsDone = done + page.length;
       return;
     }
 
