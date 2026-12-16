@@ -48,6 +48,8 @@ const BUDGET_MS = 25_000;
 const GAP_YIELD_S = 60;
 const CATALOG_RANGE = 200_000n;
 const SWAP_WINDOW = 200_000n;
+/** Gap windows are small: a 50K-block window of the 12–14 Dec rush never finished inside one alarm (16 Dec 2026). */
+const GAP_SWAP_WINDOW = 5_000n;
 /** Pool ids / curve addresses per getLogs filter. */
 const FILTER_CHUNK = 100;
 const TRANSFER_CONCURRENCY = 6;
@@ -606,7 +608,7 @@ export class Backfiller extends DurableObject<Env> {
     if (s.phase === 'swaps') {
       const from = BigInt(s.cursor);
       // Gap windows are smaller: the gap is the busy stretch that stalled live indexing.
-      const window = s.gap ? SWAP_WINDOW / 4n : SWAP_WINDOW;
+      const window = s.gap ? GAP_SWAP_WINDOW : SWAP_WINDOW;
       const to = from + window - 1n > end ? end : from + window - 1n;
       const logs = await this.windowLogs(sql, rpc, from, to);
       const r = await pipeline.backfillLogs(logs);
