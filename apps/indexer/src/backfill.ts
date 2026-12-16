@@ -696,11 +696,13 @@ export class Backfiller extends DurableObject<Env> {
         return;
       }
       const since = new Date((s.gap?.fromTime ?? 0) * 1000);
+      // Traders from positions (one row per wallet, indexed by token), not a distinct over the token's swaps:
+      // that scan ran over a minute per page on a hot token (16 Dec 2026). Every gap swap wrote its position, with
+      // last_trade_at at or after the gap's start.
       const traders = await sql<{ wallet: string }[]>`
-        select distinct trader as wallet from swaps
-        where token = ${token} and time >= ${since} and usd is not null and token_amount > 0
-          and trader > ${s.lastTrader ?? ''}
-        order by trader limit ${GAP_POSITIONS_PAGE}`;
+        select wallet from positions
+        where token = ${token} and last_trade_at >= ${since} and wallet > ${s.lastTrader ?? ''}
+        order by wallet limit ${GAP_POSITIONS_PAGE}`;
       await pipeline.recomputePositions(traders.map((t) => ({ wallet: t.wallet, token })));
       this.rest = traders.length === GAP_POSITIONS_PAGE;
       if (traders.length < GAP_POSITIONS_PAGE) {
