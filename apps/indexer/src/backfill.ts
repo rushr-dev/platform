@@ -64,6 +64,8 @@ const TRANSFER_CONCURRENCY = 6;
 const GAP_HEAVY_SWAPS = 2_000;
 /** Gap positions are recomputed this many (trader, token) pairs per step, so a hot token's batch saves as it goes. */
 const GAP_POSITIONS_PAGE = 100;
+/** After a full page (a hot token), the gap job rests this long so live indexing gets the database. */
+const GAP_POSITIONS_REST_MS = 3_000;
 const TRANSFER_TOPIC = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef' as Hex;
 const V4_SWAP = '0x40e9cecb9f5f1f1c5b9c97dec2917b7ee92e57ba5563708daca94dd84ad7112f' as Hex;
 /** Pool-history backfill: how far back a newly discovered pool's swaps are replayed (charts + 24h stats). */
@@ -90,6 +92,8 @@ interface PoolJob {
 }
 
 export class Backfiller extends DurableObject<Env> {
+  /** Set by a gap positions step that read a full page: end this alarm and rest (GAP_POSITIONS_REST_MS). */
+  private rest = false;
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     useChain(env);
@@ -575,9 +579,11 @@ export class Backfiller extends DurableObject<Env> {
     const started = Date.now();
     try {
       while (Date.now() - started < BUDGET_MS && (s.phase as Phase) !== 'done') {
+        this.rest = false;
         await this.step(s);
         s.updatedAt = Date.now();
         await this.ctx.storage.put('state', s);
+        if (this.rest) break;
       }
       s.error = null;
     } catch (err) {
@@ -587,7 +593,7 @@ export class Backfiller extends DurableObject<Env> {
       await this.ctx.storage.setAlarm(Date.now() + 10_000);
       return;
     }
-    if ((s.phase as Phase) !== 'done') await this.ctx.storage.setAlarm(Date.now() + 10);
+    if ((s.phase as Phase) !== 'done') await this.ctx.storage.setAlarm(Date.now() + (this.rest ? GAP_POSITIONS_REST_MS : 10));
     else console.log('backfill done', JSON.stringify(s.counts));
   }
 
@@ -696,6 +702,7 @@ export class Backfiller extends DurableObject<Env> {
           and trader > ${s.lastTrader ?? ''}
         order by trader limit ${GAP_POSITIONS_PAGE}`;
       await pipeline.recomputePositions(traders.map((t) => ({ wallet: t.wallet, token })));
+      this.rest = traders.length === GAP_POSITIONS_PAGE;
       if (traders.length < GAP_POSITIONS_PAGE) {
         delete s.lastTrader;
         s.cursor = String(offset + 1);
