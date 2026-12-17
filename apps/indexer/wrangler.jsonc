@@ -35,8 +35,9 @@
       { "binding": "ENRICH_QUEUE", "queue": "rushr-enrich" },
       { "binding": "METADATA_QUEUE", "queue": "rushr-metadata" }
     ],
+    // rushr-enrich at 2: 8 concurrent signal batches (transfers scans) starved the indexer (16 Dec 2026).
     "consumers": [
-      { "queue": "rushr-enrich", "max_batch_size": 50, "max_batch_timeout": 2, "max_concurrency": 8 },
+      { "queue": "rushr-enrich", "max_batch_size": 50, "max_batch_timeout": 2, "max_concurrency": 2 },
       { "queue": "rushr-metadata", "max_batch_size": 10, "max_batch_timeout": 1, "max_concurrency": 4, "max_retries": 10 }
     ]
   },

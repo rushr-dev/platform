@@ -705,8 +705,9 @@ export default {
         await sql.end({ timeout: 5 });
       }
     }
-    // Every 5 minutes: wallet PnL summaries (once positions exist).
-    if (new Date(event.scheduledTime).getUTCMinutes() % 5 === 2) {
+    // Every 15 minutes: wallet PnL summaries (once positions exist). Every 5 was nearly back to back once the
+    // rebuild took over 4 minutes, and its reads starved the indexer (16 Dec 2026).
+    if (new Date(event.scheduledTime).getUTCMinutes() % 15 === 2) {
       const sql = postgres(dbUrl(env), { max: 1, fetch_types: false, prepare: false });
       try {
         const [ready] = await sql`select 1 from indexer_state where key = 'positions_from'`;
