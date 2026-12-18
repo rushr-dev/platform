@@ -47,6 +47,24 @@ app.post('/admin/poller/start', async (c) => {
   await solanaPoller(c.env).start();
   return c.json(await solanaPoller(c.env).status());
 });
+/** Admin: what each SOL/USD source answers from Cloudflare (solana/rpc.ts solUsd). */
+app.get('/admin/sol-usd', async (c) => {
+  const urls = {
+    pyth: `${c.env.PYTH_HERMES_URL ?? 'https://hermes.pyth.network'}/v2/updates/price/latest?ids[]=ef0d8b6fda2ceba41da15d4095d1da392a0d2f8ed0c6c7bc0f4cfac8c280b56d&parsed=true`,
+    coinbase: 'https://api.coinbase.com/v2/prices/SOL-USD/spot',
+    kraken: 'https://api.kraken.com/0/public/Ticker?pair=SOLUSD',
+  };
+  const out: Record<string, unknown> = {};
+  for (const [k, u] of Object.entries(urls)) {
+    try {
+      const r = await fetch(u);
+      out[k] = { status: r.status, body: (await r.text()).slice(0, 160) };
+    } catch (e) {
+      out[k] = { error: String(e) };
+    }
+  }
+  return c.json(out);
+});
 app.post('/admin/poller/stop', async (c) => {
   await solanaPoller(c.env).stop();
   return c.json({ stopped: true });

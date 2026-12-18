@@ -71,7 +71,38 @@ const PYTH_SOL_USD = 'ef0d8b6fda2ceba41da15d4095d1da392a0d2f8ed0c6c7bc0f4cfac8c2
  * SOL/USD from Pyth's public Hermes API. pump.fun trades are SOL-quoted, so this one number prices every curve trade
  * (the EVM indexers read native/USD from on-chain native/stable pools instead).
  */
+/**
+ * SOL/USD: Pyth first, then Coinbase, then Kraken. Pyth's public Hermes started answering 401
+ * (Dec 2026), and a missing price blanks every USD value on Solana, so one source is not enough.
+ */
 export async function solUsd(hermes = 'https://hermes.pyth.network'): Promise<number | null> {
+  return (await pythSolUsd(hermes)) ?? (await coinbaseSolUsd()) ?? (await krakenSolUsd());
+}
+
+async function coinbaseSolUsd(): Promise<number | null> {
+  try {
+    const res = await fetch('https://api.coinbase.com/v2/prices/SOL-USD/spot');
+    if (!res.ok) return null;
+    const usd = Number(((await res.json()) as { data?: { amount?: string } }).data?.amount);
+    return Number.isFinite(usd) && usd > 0 ? usd : null;
+  } catch {
+    return null;
+  }
+}
+
+async function krakenSolUsd(): Promise<number | null> {
+  try {
+    const res = await fetch('https://api.kraken.com/0/public/Ticker?pair=SOLUSD');
+    if (!res.ok) return null;
+    const j = (await res.json()) as { result?: Record<string, { c?: string[] }> };
+    const usd = Number(Object.values(j.result ?? {})[0]?.c?.[0]);
+    return Number.isFinite(usd) && usd > 0 ? usd : null;
+  } catch {
+    return null;
+  }
+}
+
+async function pythSolUsd(hermes: string): Promise<number | null> {
   try {
     const res = await fetch(`${hermes}/v2/updates/price/latest?ids[]=${PYTH_SOL_USD}&parsed=true`);
     if (!res.ok) return null;
