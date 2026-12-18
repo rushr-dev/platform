@@ -487,7 +487,9 @@ function Header({ t, pools, priceNow, serverNow }: { t: TokenDetail; pools: Pool
   };
   const created = new Date(t.created_at).getTime();
   // Per-pool merge first; the card's own sum (measured pools only) until pools arrive.
-  const liquidity = pools.liquidityUsd ?? t.liquidity_usd ?? null;
+  // Solana curve tokens: DexScreener reports a token-side sliver (a few dollars), not the SOL in the curve. Show none.
+  const onSolanaCurve = chain.kind === 'solana' && t.status !== 'migrated';
+  const liquidity = onSolanaCurve ? null : (pools.liquidityUsd ?? t.liquidity_usd ?? null);
   const supply = toWhole(t.total_supply, t.decimals) ?? 0;
   const mcap = priceNow && supply ? priceNow * supply : t.market_cap_usd;
   return (
@@ -535,7 +537,7 @@ function Header({ t, pools, priceNow, serverNow }: { t: TokenDetail; pools: Pool
       <div className="flex flex-wrap gap-x-6 gap-y-2">
         <Stat k="Market cap" v={usd(mcap)} big />
         <Stat k="Price" v={price(priceNow)} />
-        <Stat k="Liquidity" v={liquidity == null ? '—' : usd(liquidity)} title={pools.rows.length ? `Across ${pools.rows.length} pools` : 'Not reported for this token yet'} />
+        <Stat k="Liquidity" v={liquidity == null ? '—' : usd(liquidity)} title={onSolanaCurve ? 'Still on its bonding curve' : pools.rows.length ? `Across ${pools.rows.length} pools` : 'Not reported for this token yet'} />
         <Stat k="Holders" v={nf.format(t.holders)} />
         <Stat k="ATH mcap" v={usd(t.ath_market_cap_usd)} />
         {t.status !== 'migrated' && t.bonding_progress != null && <Stat k="Bonding" v={pct(t.bonding_progress * 100, 0)} />}

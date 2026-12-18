@@ -238,7 +238,7 @@ class FeedClient {
   getStatus = () => this.status;
   subscribeStatus = (cb: () => void) => {
     this.statusListeners.add(cb);
-    this.connect();
+    if (!NO_SOCKET) this.connect();
     return () => this.statusListeners.delete(cb);
   };
 
@@ -414,7 +414,7 @@ class FeedClient {
   }
 
   private connect() {
-    if (typeof window === 'undefined' || this.socket) return;
+    if (typeof window === 'undefined' || this.socket || NO_SOCKET) return;
     const ws = new WebSocket(wantV2() ? `${WS_BASE}?v=2` : WS_BASE);
     this.socket = ws;
     ws.onopen = () => {

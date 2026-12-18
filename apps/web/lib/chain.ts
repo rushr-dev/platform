@@ -110,7 +110,8 @@ export const CHAINS: Record<ChainSlug, WebChain> = {
     // View only: pump.fun data, safety checks and calls. Trading comes with the full Solana release.
     readOnly: true,
     // Calls work without trading: priced from the Solana API by the home worker (agents/remote-market.ts).
-    calls: true,
+    // Off until the home worker runs that code: before it, the calls feed ignores the Solana filter.
+    calls: process.env.NEXT_PUBLIC_SOLANA_CALLS === '1',
     apiUrl: process.env.NEXT_PUBLIC_API_URL_SOLANA ?? 'https://api-solana.rushr.trade',
     launchpads: ['pump'],
     color: '#9945FF',
