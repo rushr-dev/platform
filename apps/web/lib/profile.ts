@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { CHAIN, LIVE_CHAINS, type WebChain } from './chain';
+import { CHAIN, EVM_LIVE_CHAINS, type WebChain } from './chain';
 import { combinePnl, walletUrl, type CombinedPnl } from './wallet-api';
 import { auth } from './auth';
 import { V1, type RunsOn } from './members';
@@ -150,7 +150,7 @@ export function useCombinedPnl(wallet: string | null, tick = 0): Loadable<Combin
     const ctl = new AbortController();
     const run = async () => {
       const inputs = await Promise.all(
-        LIVE_CHAINS.map(async (c) => {
+        EVM_LIVE_CHAINS.map(async (c) => {
           try {
             const r = await fetch(walletUrl(c, w, '/pnl'), { signal: ctl.signal });
             const body = await readJson<{ summary?: PnlSummary | null; positions?: Position[] }>(r);

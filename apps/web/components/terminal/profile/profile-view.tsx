@@ -10,7 +10,7 @@ import { age, compact, countFmt, dateUtc, short, usd, usdSigned } from '@/lib/fo
 import { useMe } from '@/lib/members';
 import { useNow } from '@/lib/now';
 import { useChain } from '@/lib/chain-context';
-import { LIVE_CHAINS, chainOf, type ChainSlug, type WebChain } from '@/lib/chain';
+import { EVM_LIVE_CHAINS, chainOf, walletChainOf, type ChainSlug, type WebChain } from '@/lib/chain';
 import type { CombinedPnl } from '@/lib/wallet-api';
 import {
   followRef,
@@ -87,7 +87,7 @@ function positionShare(handle: string, own: boolean, p: Position, pnl: number, p
   return {
     title: own ? `Share your $${p.symbol} trade` : `Share @${handle}'s $${p.symbol} trade`,
     image: () => `/card/position/${handle}/${p.token}`,
-    link: () => `${window.location.origin}/token/${p.token}?pnl=${handle}${LIVE_CHAINS.length > 1 ? `&chain=${chain.slug}` : ''}`,
+    link: () => `${window.location.origin}/token/${p.token}?pnl=${handle}${EVM_LIVE_CHAINS.length > 1 ? `&chain=${chain.slug}` : ''}`,
     text: () => `${result} on $${p.symbol} ${own ? '' : `by @${handle} `}on @rushrtrade ${pnl >= 0 ? '📈' : '📉'}`.replace(/\s+/g, ' '),
     filename: () => `rushr-${handle}-${p.symbol.toLowerCase()}.png`,
   };
@@ -153,7 +153,8 @@ const seedOf = (u: AuthUser) => `0x${[...u.id].map((c) => c.charCodeAt(0).toStri
 function ProfilePage({ view, onEdited }: { view: View; onEdited?: () => void }) {
   // The chain tab (Robinhood | Elysium) drives positions, trades and the chart; it opens on the header's chain.
   // The headline PnL adds up every chain.
-  const pageChain = useChain();
+  // On a Solana (view-only) page the member's wallet views open on Robinhood Chain.
+  const pageChain = walletChainOf(useChain());
   const [slug, setSlug] = useState<ChainSlug>(pageChain.slug);
   const chain = chainOf(slug);
   const pnl = useWalletPnl(view.wallet, chain);
@@ -170,7 +171,7 @@ function ProfilePage({ view, onEdited }: { view: View; onEdited?: () => void }) 
     <div className="h-full overflow-y-auto">
       <div className="mx-auto max-w-[1400px] pb-8">
         <Header view={view} trades={combined.state === 'ready' ? combined.data.summary.trades : null} onEdited={onEdited} />
-        {LIVE_CHAINS.length > 1 && <ChainTabs value={slug} onChange={setSlug} />}
+        {EVM_LIVE_CHAINS.length > 1 && <ChainTabs value={slug} onChange={setSlug} />}
         <div className="grid gap-3 px-3 sm:px-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)] xl:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)_300px]">
           <div className="min-w-0 space-y-3">
             <Portfolio wallet={view.wallet} chain={chain} total={total} summary={summary} combined={combined.state === 'ready' ? combined.data : null} loading={pnl.state === 'loading'} />
@@ -352,7 +353,7 @@ function ChainTabs({ value, onChange }: { value: ChainSlug; onChange: (s: ChainS
   return (
     <div className="mb-3 px-3 sm:px-4">
       <div role="tablist" aria-label="Chain" className="inline-flex gap-1 rounded-xl border border-white/[0.06] bg-surface p-1">
-        {LIVE_CHAINS.map((c) => (
+        {EVM_LIVE_CHAINS.map((c) => (
           <button
             key={c.slug}
             type="button"
@@ -388,7 +389,7 @@ function TokenLink({ chain, token, className, children }: { chain: WebChain; tok
 
 /** Each chain's share of the all-time PnL, under the headline. */
 function ChainBreakdown({ c }: { c: CombinedPnl }) {
-  if (LIVE_CHAINS.length < 2) return null;
+  if (EVM_LIVE_CHAINS.length < 2) return null;
   return (
     <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 font-mono text-[11px] text-muted">
       {c.chains.map((x) => (
@@ -431,7 +432,7 @@ function Portfolio({
   // The chart's own total is read live from the trades; the summary refreshes every few minutes.
   const value = range === 'all' ? allPnl : (hist?.realizedUsd ?? realized ?? null);
   const up = (value ?? 0) >= 0;
-  const multi = LIVE_CHAINS.length > 1;
+  const multi = EVM_LIVE_CHAINS.length > 1;
   // One chain: the headline is that chain's all-time PnL next to the value, as before.
   return (
     <section className="rounded-2xl border border-white/[0.06] bg-surface p-4">
@@ -542,7 +543,7 @@ function Positions({
     <section className="overflow-hidden rounded-2xl border border-white/[0.06] bg-surface">
       <div className="flex items-center gap-1 border-b border-white/[0.05] px-3 py-2">
         <h2 className="mr-2 text-sm font-semibold">
-          Positions{LIVE_CHAINS.length > 1 && <span className="ml-1.5 text-[11px] font-normal text-muted">{chain.short}</span>}
+          Positions{EVM_LIVE_CHAINS.length > 1 && <span className="ml-1.5 text-[11px] font-normal text-muted">{chain.short}</span>}
         </h2>
         {(['open', 'closed'] as const).map((t) => (
           <button key={t} type="button" onClick={() => setTab(t)} className={`rounded-lg px-2.5 py-1 text-xs capitalize ${tab === t ? 'bg-white/[0.08] text-ink' : 'text-muted hover:text-ink'}`}>
@@ -653,7 +654,7 @@ function Activity({ handle, wallet, chain, own }: { handle: string | null; walle
         {(
           [
             ['calls', callouts.state === 'ready' && callouts.data.length ? `Calls ${callouts.data.length}` : 'Calls'],
-            ['tx', LIVE_CHAINS.length > 1 ? `Transactions · ${chain.short}` : 'Transactions'],
+            ['tx', EVM_LIVE_CHAINS.length > 1 ? `Transactions · ${chain.short}` : 'Transactions'],
           ] as const
         ).map(([id, label]) => (
           <button key={id} type="button" onClick={() => setTab(id)} className={`rounded-lg px-2.5 py-1 text-xs font-medium ${tab === id ? 'bg-white/[0.08] text-ink' : 'text-muted hover:text-ink'}`}>

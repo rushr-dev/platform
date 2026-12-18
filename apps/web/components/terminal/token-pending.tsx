@@ -2,6 +2,7 @@
 
 import { useRouter } from 'next/navigation';
 import { useChain } from '@/lib/chain-context';
+import { explorerUrl } from '@/lib/chain';
 import { useEffect, useMemo, useState } from 'react';
 import { ArrowSquareOut } from '@phosphor-icons/react';
 import { API_URL, type TokenDetail } from '@/lib/api';
@@ -59,7 +60,7 @@ export function TokenPending({
   /** The API's 202 state when the page was rendered ('hydrating' | 'busy'), or null after a 404. */
   fetching?: string | null;
 }) {
-  const { explorer } = useChain();
+  const chain = useChain();
   const router = useRouter();
   const status = useFeedStatus();
   const [hydration, setHydration] = useState<Hydration | null>(fetching === 'busy' ? { state: 'busy', source: 'chain' } : null);
@@ -147,13 +148,15 @@ export function TokenPending({
         ) : notToken ? (
           <>
             <h1 className="mt-4 text-lg font-semibold">This address isn&apos;t a token</h1>
-            <p className="mt-1 text-sm text-muted">It isn&apos;t an ERC-20 on Robinhood Chain. Check the address, or open it in the explorer.</p>
+            <p className="mt-1 text-sm text-muted">It isn&apos;t a token on {chain.name}. Check the address, or open it in the explorer.</p>
           </>
         ) : gaveUp && !hydration ? (
           <>
             <h1 className="mt-4 text-lg font-semibold">Rushr isn&apos;t tracking this token yet</h1>
             <p className="mt-1 text-sm text-muted">
-              It may not be a token on Robinhood Chain, or it launched somewhere we don&apos;t index yet.
+              {chain.kind === 'solana'
+                ? 'Rushr indexes pump.fun launches from the day it started following Solana. Older tokens and other launchpads aren’t tracked yet.'
+                : `It may not be a token on ${chain.name}, or it launched somewhere we don’t index yet.`}
             </p>
           </>
         ) : busy ? (
@@ -171,7 +174,7 @@ export function TokenPending({
           </>
         )}
         <a
-          href={`${explorer}/token/${address}`}
+          href={explorerUrl(chain, 'token', address)}
           target="_blank"
           rel="noreferrer"
           className="mt-5 inline-flex items-center gap-1 text-xs text-muted hover:text-ink"

@@ -1,10 +1,16 @@
 // Copy trading v1: "Copy" opens the token page with a buy of your default size prefilled, on the right chain. You
 // still confirm it in the trade box (same safety checks and limits as any trade): nothing is sent automatically.
-import { CHAINS, type WebChain } from './chain';
+import { CHAINS, normAddress, type WebChain } from './chain';
 
 /** The chain a chain id belongs to (Robinhood Chain when unknown). */
 export const chainById = (chainId: number | null | undefined): WebChain =>
   Object.values(CHAINS).find((c) => c.id === chainId) ?? CHAINS.robinhood;
+
+/** `?chain=<slug>` for a token link on another chain than Robinhood Chain's, else ''. */
+export const chainQuery = (chainId: number | null | undefined) => {
+  const c = chainById(chainId);
+  return c.slug === 'robinhood' ? '' : `?chain=${c.slug}`;
+};
 
 /** `/token/<addr>?buy=<usd>&from=<handle>[&chain=elysium]`. */
 export function copyHref(p: { chainId?: number | null; token: string; usd: number; from?: string | null }): string {
@@ -12,7 +18,7 @@ export function copyHref(p: { chainId?: number | null; token: string; usd: numbe
   if (p.from) q.set('from', p.from);
   const chain = chainById(p.chainId);
   if (chain.slug !== 'robinhood') q.set('chain', chain.slug);
-  return `/token/${p.token.toLowerCase()}?${q.toString()}`;
+  return `/token/${normAddress(chain, p.token)}?${q.toString()}`;
 }
 
 export interface CopyIntent {

@@ -7,6 +7,7 @@ import { TokenView } from '@/components/terminal/token-view';
 import { getCandles, getTokenDetail, getTrades, isPending } from '@/lib/api';
 import { fromApi, TRADE_LIMIT } from '@/lib/trades';
 import { chainFromCookies } from '@/lib/chain-server';
+import { isChainAddress, normAddress } from '@/lib/chain';
 
 export const dynamic = 'force-dynamic';
 
@@ -16,8 +17,9 @@ type Props = { params: Promise<{ address: string }>; searchParams: Promise<{ pnl
 const detailOf = cache(async (address: string) => getTokenDetail(address, (await chainFromCookies()).apiUrl));
 
 export async function generateMetadata({ params, searchParams }: Props): Promise<Metadata> {
-  const address = (await params).address.toLowerCase();
-  if (!/^0x[0-9a-f]{40}$/.test(address)) return { title: 'Token' };
+  const chain = await chainFromCookies();
+  const address = normAddress(chain, decodeURIComponent((await params).address));
+  if (!isChainAddress(chain, address)) return { title: 'Token' };
   const t = await detailOf(address);
   if (!t || isPending(t)) return { title: 'Token' };
   // `?pnl=<handle>` on a shared link previews as that member's PnL card for this token.
@@ -27,11 +29,13 @@ export async function generateMetadata({ params, searchParams }: Props): Promise
 }
 
 export default async function TokenPage({ params }: Props) {
-  const address = (await params).address.toLowerCase();
-  if (!/^0x[0-9a-f]{40}$/.test(address)) notFound();
+  // EVM addresses are lowercased; Solana mints are base58 and case-sensitive, kept as typed (lib/chain.ts).
+  const chain = await chainFromCookies();
+  const address = normAddress(chain, decodeURIComponent((await params).address));
+  if (!isChainAddress(chain, address)) notFound();
   // Start every read at once. Only the header data is awaited; trades and candles stream to the
   // browser as promises and fill in after the page is on screen.
-  const api = (await chainFromCookies()).apiUrl;
+  const api = chain.apiUrl;
   const detailP = detailOf(address);
   const candlesP = getCandles(address, '1m', 24, api);
   const rawTradesP = getTrades(address, TRADE_LIMIT, 0, api);

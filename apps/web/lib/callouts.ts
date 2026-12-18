@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { auth } from './auth';
 import { V1 } from './members';
-import { CHAIN } from './chain';
+import { CHAIN, normAddress } from './chain';
 
 /**
  * Calls (callouts): members' public takes on a token, from the API's /v1 social routes
@@ -66,7 +66,7 @@ export function useTokenCallouts(token: string, limit = 50): { items: Callout[] 
   useEffect(() => {
     const ctl = new AbortController();
     const run = () =>
-      fetch(`${V1}/tokens/${token.toLowerCase()}/callouts?limit=${limit}&r=${Date.now()}`, { signal: ctl.signal })
+      fetch(`${V1}/tokens/${normAddress(CHAIN, token)}/callouts?limit=${limit}&r=${Date.now()}`, { signal: ctl.signal })
         .then((r) => (r.ok ? (r.json() as Promise<{ items: Callout[] }>) : null))
         .then((b) => b && setItems(b.items ?? []))
         .catch(() => undefined);

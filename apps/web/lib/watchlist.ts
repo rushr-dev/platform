@@ -1,6 +1,7 @@
 'use client';
 
 import { useSyncExternalStore } from 'react';
+import { CHAIN, isChainAddress, normAddress } from './chain';
 
 /**
  * The watchlist: token addresses starred on their token page, shown as a ticker bar under the top bar.
@@ -8,7 +9,8 @@ import { useSyncExternalStore } from 'react';
  * storage later without touching callers. Newest first, capped at MAX.
  */
 
-const KEY = 'rushr.watchlist';
+// Solana's list is its own: its mints are a different address format and API (the EVM list predates chains).
+const KEY = CHAIN.kind === 'solana' ? 'rushr.watchlist.solana' : 'rushr.watchlist';
 const MAX = 30;
 const EMPTY: string[] = [];
 const listeners = new Set<() => void>();
@@ -18,7 +20,7 @@ function read(): string[] {
   if (cached) return cached;
   try {
     const raw = JSON.parse(localStorage.getItem(KEY) ?? '[]') as unknown;
-    cached = Array.isArray(raw) ? raw.filter((a): a is string => typeof a === 'string' && /^0x[0-9a-f]{40}$/.test(a)).slice(0, MAX) : [];
+    cached = Array.isArray(raw) ? raw.filter((a): a is string => typeof a === 'string' && isChainAddress(CHAIN, a)).slice(0, MAX) : [];
   } catch {
     cached = [];
   }
@@ -56,7 +58,7 @@ export function useWatchlist(): string[] {
 }
 
 export function toggleWatch(address: string) {
-  const a = address.toLowerCase();
+  const a = normAddress(CHAIN, address);
   const list = read();
   write(list.includes(a) ? list.filter((x) => x !== a) : [a, ...list]);
 }

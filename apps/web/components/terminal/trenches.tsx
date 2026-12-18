@@ -101,7 +101,7 @@ const ALL_LEFT_TABS: { id: LeftTab; title: string; icon: typeof Plant }[] = [
   { id: 'new', title: 'New', icon: Sparkle },
 ];
 /** Calls need members, which read-only chains (Elysium for now) don't have yet. */
-const leftTabsOf = (c: WebChain) => (c.readOnly ? ALL_LEFT_TABS.filter((t) => t.id !== 'calls') : ALL_LEFT_TABS);
+const leftTabsOf = (c: WebChain) => (c.calls ? ALL_LEFT_TABS : ALL_LEFT_TABS.filter((t) => t.id !== 'calls'));
 const LEFT_KEY = 'rushr.trenches.left';
 /** Phone tabs: one scrollable row with the left column's tabs, then the other two columns. */
 type MobileTab = LeftTab | 'almost' | 'migrated';
@@ -155,7 +155,7 @@ function passes(t: TokenCard, f: Filters, now: number) {
   if (f.launchpads.length && !f.launchpads.includes(t.launchpad ?? 'uniswap-v4')) return false;
   if (f.keyword.trim()) {
     const k = f.keyword.trim().toLowerCase();
-    if (!t.symbol.toLowerCase().includes(k) && !t.name.toLowerCase().includes(k) && !t.address.startsWith(k)) return false;
+    if (!t.symbol.toLowerCase().includes(k) && !t.name.toLowerCase().includes(k) && !t.address.toLowerCase().startsWith(k)) return false;
   }
   return true;
 }

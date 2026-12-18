@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { CHAIN, normAddress } from './chain';
 
 /**
  * Pools for a token from DexScreener's public API, read in the browser. Our indexer only sees
@@ -51,7 +52,7 @@ async function load(address: string, signal: AbortSignal): Promise<Pair[]> {
   if (!res.ok) throw new Error(String(res.status));
   const body = (await res.json()) as { pairs?: DsPair[] | null };
   const pairs = (body.pairs ?? [])
-    .filter((p) => p.chainId === 'robinhood' && p.baseToken.address.toLowerCase() === address)
+    .filter((p) => p.chainId === (CHAIN.dexscreener ?? 'robinhood') && normAddress(CHAIN, p.baseToken.address) === address)
     .map<Pair>((p) => ({
       dex: p.dexId,
       version: p.labels?.[0] ?? null,

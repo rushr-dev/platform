@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { API_URL } from './api';
+import { CHAIN, normAddress } from './chain';
 
 /** A FOMO thesis or large FOMO trade on a token (indexer /tokens/:address/fomo, from fomoapi.io). */
 export interface FomoMark {
@@ -21,7 +22,7 @@ export function useTokenFomo(token: string): FomoMark[] | null {
   useEffect(() => {
     const ctl = new AbortController();
     const run = () =>
-      fetch(`${API_URL}/tokens/${token.toLowerCase()}/fomo`, { signal: ctl.signal })
+      fetch(`${API_URL}/tokens/${normAddress(CHAIN, token)}/fomo`, { signal: ctl.signal })
         .then((r) => (r.ok ? (r.json() as Promise<{ items: FomoMark[] }>) : null))
         .then((b) => setItems(b?.items ?? []))
         .catch(() => undefined);

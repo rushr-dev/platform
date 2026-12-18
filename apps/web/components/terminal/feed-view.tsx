@@ -10,7 +10,7 @@ import { age, countFmt, pctSigned, usd } from '@/lib/format';
 import { getMe, setMe, useMe } from '@/lib/members';
 import { useFollowingTrades, useSuggestions, type FollowingTrade, type Loadable, type Suggestion } from '@/lib/profile';
 import { LIVE_CHAINS } from '@/lib/chain';
-import { chainById } from '@/lib/copy';
+import { chainById, chainQuery } from '@/lib/copy';
 import { CopyButton } from './copy-button';
 import { useTokenSearch } from '@/lib/search';
 import { useHint } from '@/lib/session-hint';
@@ -463,7 +463,7 @@ function MostCalled({ items }: { items: Callout[] | null }) {
           const avg = since.length ? since.reduce((a, b) => a + b, 0) / since.length : null;
           return (
             <li key={c.token.address}>
-              <Link href={`/token/${c.token.address}${c.chainId === 99901 ? '?chain=elysium' : ''}`} className="flex items-center gap-2.5 rounded-xl px-1 py-1.5 hover:bg-white/[0.03]">
+              <Link href={`/token/${c.token.address}${chainQuery(c.chainId)}`} className="flex items-center gap-2.5 rounded-xl px-1 py-1.5 hover:bg-white/[0.03]">
                 <TokenAvatar t={{ address: c.token.address, symbol: c.token.symbol ?? '?', launchpad: null, image_url: c.token.imageUrl }} size={30} />
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-sm font-semibold">${c.token.symbol}</span>

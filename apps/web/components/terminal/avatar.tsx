@@ -21,6 +21,21 @@ const GRADIENTS: [string, string][] = [
 
 const byte = (hex: string, i: number) => parseInt(hex.slice(i * 2, i * 2 + 2), 16) || 0;
 
+/**
+ * 40 hex digits to draw from: the address itself on EVM chains, else (Solana's base58) an FNV-1a hash of it, so
+ * every wallet and mint still gets its own pattern.
+ */
+export function hexOf(address: string): string {
+  if (/^0x[0-9a-fA-F]{40}$/.test(address)) return address.toLowerCase().slice(2);
+  let out = '';
+  for (let round = 0; out.length < 40; round++) {
+    let h = 0x811c9dc5 ^ round;
+    for (let i = 0; i < address.length; i++) h = Math.imul(h ^ address.charCodeAt(i), 0x01000193);
+    out += (h >>> 0).toString(16).padStart(8, '0');
+  }
+  return out.slice(0, 40);
+}
+
 /** First letter or digit of the ticker (skips "$", emoji and punctuation). */
 export function initialOf(symbol: string | null | undefined): string {
   const m = (symbol ?? '').match(/[\p{L}\p{N}]/u);
@@ -28,7 +43,7 @@ export function initialOf(symbol: string | null | undefined): string {
 }
 
 export function avatarSpec(address: string) {
-  const hex = address.toLowerCase().replace(/^0x/, '').padEnd(40, '0');
+  const hex = hexOf(address);
   const [from, to] = GRADIENTS[byte(hex, 0) % GRADIENTS.length]!;
   const angle = Math.round((byte(hex, 1) / 255) * 360);
   // 15 bits → a 5x5 grid mirrored around the middle column.

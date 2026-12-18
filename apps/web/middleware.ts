@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { buildCsp, newNonce } from '@/components/trade/csp';
-import { CHAIN_COOKIE, LIVE_CHAINS } from '@/lib/chain';
+import { CHAIN_COOKIE, LIVE_CHAINS, isEvmAddress, isSolanaAddress } from '@/lib/chain';
 
 /** Terminal routes: served on app.rushr.trade, with the strict per-request-nonce CSP (see components/trade/csp.ts). */
 const APP_ROUTES = /^\/(trenches|token|stocks|feed|swap|settings|me|u|leaderboard|agents)(\/|$)/;
@@ -37,6 +37,8 @@ function redirect(req: NextRequest, host: string, pathname = req.nextUrl.pathnam
  *    CSP header and puts it on its own scripts; these routes render dynamically.
  * 4. `?chain=elysium` on a terminal link picks that chain: it's stored in the chain cookie (lib/chain.ts) and
  *    applied to this very request, so a shared link opens on the right chain.
+ *    A token link's address picks the chain too, when its format says which: a base58 mint opens on Solana (when
+ *    Solana is live), and a 0x address opened while the cookie says Solana goes back to Robinhood Chain.
  */
 export function middleware(req: NextRequest) {
   const host = (req.headers.get('host') ?? req.nextUrl.host).toLowerCase();
@@ -58,7 +60,7 @@ export function middleware(req: NextRequest) {
     const headers = new Headers(req.headers);
     headers.set('x-nonce', nonce);
     headers.set('content-security-policy', csp);
-    const picked = req.nextUrl.searchParams.get('chain');
+    const picked = req.nextUrl.searchParams.get('chain') ?? chainOfTokenPath(path, req.cookies.get(CHAIN_COOKIE)?.value);
     const chain = picked && LIVE_CHAINS.some((c) => c.slug === picked) ? picked : null;
     if (chain) {
       const others = (req.headers.get('cookie') ?? '').split(/;\s*/).filter((c) => c && !c.startsWith(`${CHAIN_COOKIE}=`));
@@ -73,6 +75,16 @@ export function middleware(req: NextRequest) {
   }
   if (!local) res.headers.set('strict-transport-security', HSTS);
   return res;
+}
+
+/** The chain a /token/<address> path implies, when the address format and the current cookie disagree. */
+function chainOfTokenPath(path: string, cookie: string | undefined): string | null {
+  const m = path.match(/^\/token\/([^/]+)/);
+  if (!m) return null;
+  const a = decodeURIComponent(m[1]!);
+  if (isSolanaAddress(a) && !isEvmAddress(a) && cookie !== 'solana') return 'solana';
+  if (isEvmAddress(a) && cookie === 'solana') return 'robinhood';
+  return null;
 }
 
 export const config = {

@@ -1,5 +1,6 @@
 'use client';
 
+import { CHAIN, normAddress } from '@/lib/chain';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useEffect, useState } from 'react';
@@ -89,7 +90,7 @@ export function WatchBar() {
 
 /** Star toggle for a token's page header. */
 export function WatchStar({ address, size = 16 }: { address: string; size?: number }) {
-  const on = useWatchlist().includes(address.toLowerCase());
+  const on = useWatchlist().includes(normAddress(CHAIN, address));
   return (
     <button
       type="button"

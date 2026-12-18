@@ -2,7 +2,7 @@
 
 import { createPublicClient, type PublicClient } from 'viem';
 import { robinhoodChain, setRushrChainClient, setTradeChain } from '@rushr/trade';
-import { CHAIN } from './chain';
+import { WALLET_CHAIN } from './chain';
 import { rpcTransport } from './rpc';
 
 /**
@@ -12,9 +12,10 @@ import { rpcTransport } from './rpc';
  * lives, through our proxy.
  */
 if (typeof window !== 'undefined') {
-  setTradeChain(CHAIN.id);
-  if (CHAIN.slug !== 'robinhood')
+  // Solana pages trade nothing yet: the trade code stays on the wallet's chain (Robinhood Chain).
+  setTradeChain(WALLET_CHAIN.id);
+  if (WALLET_CHAIN.slug !== 'robinhood')
     setRushrChainClient(createPublicClient({ chain: robinhoodChain, transport: rpcTransport('robinhood') }) as PublicClient);
 }
 
-export const TRADE_CHAIN_ID = CHAIN.id;
+export const TRADE_CHAIN_ID = WALLET_CHAIN.id;

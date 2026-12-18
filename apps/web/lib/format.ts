@@ -51,6 +51,7 @@ export const LAUNCHPAD_LABEL: Record<string, string> = {
   vorta: 'Vorta',
   qhooks: 'QHooks',
   montra: 'Montra',
+  pump: 'pump.fun',
 };
 
 /**

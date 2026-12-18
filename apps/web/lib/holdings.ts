@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { erc20Abi, formatUnits, type Address } from 'viem';
 import { publicClient, stableOf, useBalances } from './balances';
-import { CHAIN, type WebChain } from './chain';
+import { CHAIN, walletChainOf, type WebChain } from './chain';
 import { useEthQuote, useWalletPnl, type Position } from './profile';
 
 /**
@@ -89,10 +89,13 @@ function useTokenBalances(wallet: Address | null, chain: WebChain, tokens: Addre
 const CASH: Record<WebChain['slug'], { native: string; stable: string; stableName: string }> = {
   robinhood: { native: 'Ether', stable: 'USDG', stableName: 'Global Dollar' },
   elysium: { native: 'Hype', stable: 'USDC', stableName: 'USD Coin' },
+  // Not used yet: members have no Solana wallet until the full Solana release.
+  solana: { native: 'Solana', stable: 'USDC', stableName: 'USD Coin' },
 };
 
 /** A wallet's holdings on `chain` (default: this page load's chain). Token list and balances both come from that chain. */
-export function useWalletHoldings(wallet: Address | null, chain: WebChain = CHAIN): Holdings {
+export function useWalletHoldings(wallet: Address | null, page: WebChain = CHAIN): Holdings {
+  const chain = walletChainOf(page);
   const [tick, setTick] = useState(0);
   const { balances, refresh: refreshCash } = useBalances(wallet, chain);
   const eth = useEthQuote(chain);

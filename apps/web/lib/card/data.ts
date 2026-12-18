@@ -1,7 +1,7 @@
 // What the share cards read: the member by handle (home API), then their position or PnL from each live chain's API.
 // A member's PnL card adds up every chain (lib/wallet-api.ts); a chain whose API fails is left out.
 import { HOME_API_URL } from '@/lib/api';
-import { LIVE_CHAINS } from '@/lib/chain';
+import { EVM_LIVE_CHAINS } from '@/lib/chain';
 import { combinePnl, mergeHistories, walletUrl, type HistoryLike, type PnlTotals } from '@/lib/wallet-api';
 import type { CardMember } from './render';
 
@@ -36,14 +36,14 @@ export interface CardPosition {
 
 /** The position on whichever live chain has it (Robinhood Chain first). */
 export async function cardPosition(wallet: string, token: string): Promise<CardPosition | null> {
-  const all = await Promise.all(LIVE_CHAINS.map((c) => get<{ position?: CardPosition | null }>('', walletUrl(c, wallet, `/positions/${token}`))));
+  const all = await Promise.all(EVM_LIVE_CHAINS.map((c) => get<{ position?: CardPosition | null }>('', walletUrl(c, wallet, `/positions/${token}`))));
   return all.map((b) => b?.position ?? null).find((p) => p != null) ?? null;
 }
 
 /** The PnL summary over every live chain. */
 export async function cardPnl(wallet: string): Promise<PnlTotals | null> {
   const inputs = await Promise.all(
-    LIVE_CHAINS.map(async (c) => {
+    EVM_LIVE_CHAINS.map(async (c) => {
       const b = await get<{ summary?: PnlTotals | null; positions?: { realized_usd: number; unrealized_usd: number }[] }>('', walletUrl(c, wallet, '/pnl'));
       return { chain: c.slug, body: b && Array.isArray(b.positions) ? { summary: b.summary ?? null, positions: b.positions } : null };
     }),
@@ -53,6 +53,6 @@ export async function cardPnl(wallet: string): Promise<PnlTotals | null> {
 
 /** Cumulative realized PnL in a range, every live chain's sells on one line. */
 export async function cardHistory(wallet: string, range: string): Promise<HistoryLike | null> {
-  const all = await Promise.all(LIVE_CHAINS.map((c) => get<HistoryLike>('', walletUrl(c, wallet, `/pnl/history?range=${range}`))));
+  const all = await Promise.all(EVM_LIVE_CHAINS.map((c) => get<HistoryLike>('', walletUrl(c, wallet, `/pnl/history?range=${range}`))));
   return mergeHistories(all.map((h) => (h && Array.isArray(h.points) ? h : null)));
 }

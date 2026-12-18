@@ -11,6 +11,7 @@ import type { XCall } from '@/lib/xcalls';
 import { useMe } from '@/lib/members';
 import { TokenAvatar, iconSrc } from './bits';
 import { MemberAvatar } from './member-avatar';
+import { chainQuery } from '@/lib/copy';
 
 type Source = 'all' | 'rushr' | 'x';
 
@@ -240,7 +241,7 @@ export function CallCard({
         </span>
         {showToken && (
           <Link
-            href={`/token/${c.token.address}${c.chainId === 99901 ? '?chain=elysium' : ''}`}
+            href={`/token/${c.token.address}${chainQuery(c.chainId)}`}
             onClick={(e) => e.stopPropagation()}
             className="inline-flex min-w-0 items-center gap-1.5 rounded-full border border-white/[0.08] py-0.5 pl-0.5 pr-2.5 text-xs hover:border-white/20"
           >

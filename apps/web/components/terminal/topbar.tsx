@@ -1,5 +1,6 @@
 'use client';
 
+import { CHAIN, LIVE_CHAINS, isEvmAddress, isSolanaAddress, normAnyAddress } from '@/lib/chain';
 import Image from 'next/image';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
@@ -153,7 +154,10 @@ function Search() {
   const go = (address: string) => {
     setOpen(false);
     setQ('');
-    router.push(`/token/${address}`);
+    // Another chain's address (a mint on a Robinhood page, or 0x on Solana) needs a full load: the middleware switches
+    // the chain cookie, and lib/chain.ts reads the chain once per page load.
+    if (isSolanaAddress(address) !== (CHAIN.kind === 'solana')) window.location.assign(`/token/${address}`);
+    else router.push(`/token/${address}`);
   };
 
   return (
@@ -171,7 +175,8 @@ function Search() {
         onKeyDown={(e) => {
           if (e.key === 'Enter') {
             const v = q.trim();
-            if (/^0x[0-9a-fA-F]{40}$/.test(v)) go(v.toLowerCase());
+            // A pasted address opens directly: 0x lowercased, a base58 mint as typed (the token page picks Solana).
+            if (isEvmAddress(v) || (isSolanaAddress(v) && LIVE_CHAINS.some((c) => c.kind === 'solana'))) go(normAnyAddress(v));
             else if (results[0]) go(results[0].address);
           }
         }}

@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { Robot, Trophy, User } from '@phosphor-icons/react';
 import { usd } from '@/lib/format';
 import { useMe } from '@/lib/members';
-import { CHAINS, LIVE_CHAINS } from '@/lib/chain';
+import { CHAINS, EVM_LIVE_CHAINS } from '@/lib/chain';
 import {
   boardPath, rankPath, useV1, type Board, type BoardChain, type BoardKind, type BoardRow, type BoardWindow, type Load, type MyRank, type Season,
   type SeasonPrizes,
@@ -26,7 +26,7 @@ const WINDOWS: { id: BoardWindow; label: string }[] = [
   { id: '30d', label: '30d' },
 ];
 /** The chain filter shows only once Elysium is live on this build. */
-const MULTI_CHAIN = LIVE_CHAINS.length > 1;
+const MULTI_CHAIN = EVM_LIVE_CHAINS.length > 1;
 const BOARD_CHAINS: { id: BoardChain; label: string }[] = [
   { id: 'all', label: 'All chains' },
   { id: 'robinhood', label: CHAINS.robinhood.short },

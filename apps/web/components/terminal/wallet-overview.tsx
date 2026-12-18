@@ -126,7 +126,7 @@ export function WalletOverview({
       )}
       {modal === 'bridge' && wallet && (
         <Modal title="Bridge" onClose={() => setModal(null)}>
-          <BridgePanel wallet={wallet} defaultTo={chain.slug} onDone={h.refresh} />
+          <BridgePanel wallet={wallet} defaultTo={chain.slug === 'solana' ? undefined : chain.slug} onDone={h.refresh} />
         </Modal>
       )}
       {modal === 'withdraw' && wallet && (

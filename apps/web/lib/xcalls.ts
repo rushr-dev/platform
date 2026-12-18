@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { API_URL } from './api';
+import { CHAIN, normAddress } from './chain';
 
 /**
  * X calls: public X posts that contain a token's contract address (apps/indexer/src/xcalls.ts). Opening a token
@@ -25,7 +26,7 @@ export function useTokenXCalls(token: string): XCall[] | null {
     setItems(null);
     const ctl = new AbortController();
     const run = () =>
-      fetch(`${API_URL}/tokens/${token.toLowerCase()}/x-calls`, { signal: ctl.signal })
+      fetch(`${API_URL}/tokens/${normAddress(CHAIN, token)}/x-calls`, { signal: ctl.signal })
         .then((r) => (r.ok ? (r.json() as Promise<{ items: XCall[] }>) : { items: [] }))
         .then((b) => setItems(b.items ?? []))
         .catch(() => (ctl.signal.aborted ? undefined : setItems((x) => x ?? [])));

@@ -4,7 +4,7 @@ import { useEffect, useRef } from 'react';
 import { PrivyProvider, useExportWallet, usePrivy, useSendTransaction, useSignTransaction, useWallets } from '@privy-io/react-auth';
 import { elysiumChain, robinhoodChain } from '@rushr/trade';
 import { mainnet } from 'viem/chains';
-import { CHAIN } from '@/lib/chain';
+import { WALLET_CHAIN } from '@/lib/chain';
 import type { RpcChain } from '@/lib/rpc';
 import { privyAppId, setAuthActions, setAuthState, type AuthUser } from '@/lib/auth';
 import { rpcProxyUrl } from '@/lib/rpc';
@@ -36,9 +36,14 @@ export default function PrivyHost() {
         legal: { termsAndConditionsUrl: `${window.location.origin}/terms`, privacyPolicyUrl: `${window.location.origin}/privacy` },
         // Our Alchemy proxy instead of the chains' public RPCs, for anything Privy reads or sends. The page's chain
         // (lib/chain.ts) is the default; the embedded wallet has the same address on every chain.
-        defaultChain: chainViaProxy(CHAIN.slug),
+        defaultChain: chainViaProxy(WALLET_CHAIN.slug as RpcChain),
         // Ethereum too, for the bridge (lib/bridge.ts): the wallet signs Relay deposits there.
-        supportedChains: [chainViaProxy(CHAIN.slug), chainViaProxy(CHAIN.slug === 'robinhood' ? 'elysium' : 'robinhood'), chainViaProxy('ethereum')],
+        // On Solana pages (view only) the wallet stays on Robinhood Chain (WALLET_CHAIN).
+        supportedChains: [
+          chainViaProxy(WALLET_CHAIN.slug as RpcChain),
+          chainViaProxy(WALLET_CHAIN.slug === 'robinhood' ? 'elysium' : 'robinhood'),
+          chainViaProxy('ethereum'),
+        ],
       }}
     >
       <Bridge />
@@ -88,7 +93,7 @@ function Bridge() {
       async sendTransaction(tx) {
         if (!embedded) throw new Error('No embedded wallet yet');
         const { hash } = await sendTransaction(
-          { to: tx.to, data: tx.data, value: tx.value, gasLimit: tx.gas, chainId: tx.chainId ?? CHAIN.id },
+          { to: tx.to, data: tx.data, value: tx.value, gasLimit: tx.gas, chainId: tx.chainId ?? WALLET_CHAIN.id },
           { address: embedded.address, uiOptions: { showWalletUIs: false } },
         );
         return hash;

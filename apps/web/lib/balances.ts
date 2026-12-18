@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 import { createPublicClient, erc20Abi, type Address } from 'viem';
 import { TRADE_ADDRESSES, tradeChainOf, viemChainOf } from '@rushr/trade';
 import './trade-chain';
-import { CHAIN, type ChainSlug, type WebChain } from './chain';
+import { WALLET_CHAIN, walletChainOf, type ChainSlug, type WebChain } from './chain';
 import { rpcTransport } from './rpc';
 
 /**
@@ -17,12 +17,13 @@ import { rpcTransport } from './rpc';
 /** The page chain's main stablecoin (USDG on Robinhood Chain, USDC on Elysium). Read after lib/trade-chain set the chain. */
 export const USDG: Address = TRADE_ADDRESSES.usdg;
 /** A chain's main stablecoin. */
-export const stableOf = (chain: WebChain): Address => tradeChainOf(chain.id).usdg;
+export const stableOf = (chain: WebChain): Address => tradeChainOf(walletChainOf(chain).id).usdg;
 const REFRESH_MS = 15_000;
 
 const clients = new Map<ChainSlug, ReturnType<typeof createPublicClient>>();
 /** A chain's public client (default: this page load's chain). */
-export const publicClient = (chain: WebChain = CHAIN) => {
+export const publicClient = (page: WebChain = WALLET_CHAIN) => {
+  const chain = walletChainOf(page);
   let c = clients.get(chain.slug);
   if (!c) clients.set(chain.slug, (c = createPublicClient({ chain: viemChainOf(chain.id), transport: rpcTransport(chain.slug), batch: { multicall: true } })));
   return c;
@@ -33,7 +34,7 @@ export interface Balances {
   usdg: bigint;
 }
 
-export async function readBalances(address: Address, chain: WebChain = CHAIN): Promise<Balances> {
+export async function readBalances(address: Address, chain: WebChain = WALLET_CHAIN): Promise<Balances> {
   const c = publicClient(chain);
   const [eth, usdg] = await Promise.all([
     c.getBalance({ address }),
@@ -43,7 +44,8 @@ export async function readBalances(address: Address, chain: WebChain = CHAIN): P
 }
 
 /** Balances for an address, refreshed every 15s while mounted; `refresh()` re-reads now (after a trade). */
-export function useBalances(address: Address | null, chain: WebChain = CHAIN) {
+export function useBalances(address: Address | null, page: WebChain = WALLET_CHAIN) {
+  const chain = walletChainOf(page);
   const [balances, setBalances] = useState<Balances | null>(null);
   const [error, setError] = useState(false);
   const [tick, setTick] = useState(0);

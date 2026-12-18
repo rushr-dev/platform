@@ -10,24 +10,31 @@
  * Kept as plain data (no viem) so it stays out of the way of the client bundle; addresses mirror @rushr/core's
  * chain registry.
  */
-export type ChainSlug = 'robinhood' | 'elysium';
+export type ChainSlug = 'robinhood' | 'elysium' | 'solana';
 
 export interface WebChain {
-  /** EVM chain id (4663, 99901). */
+  /** Chain id: EVM (4663, 99901), or Rushr's internal id for Solana (792703809, Relay's). */
   id: number;
+  /**
+   * Address family. Solana addresses are base58 and case-sensitive: never lowercase them, and validate with
+   * isChainAddress rather than a 0x regex. Solana has no trading yet (no viem chain, no Privy wallet).
+   */
+  kind: 'evm' | 'solana';
   slug: ChainSlug;
   name: string;
   /** Short label for the chain menu. */
   short: string;
   nativeSymbol: string;
-  /** address (lowercase) → symbol, for quote labels. */
+  /** address → symbol, for quote labels (lowercase keys: quoteLabel lowercases before the lookup). */
   quoteLabels: Record<string, string>;
   /** Block explorer base URL (/tx/…, /address/…, /token/…). */
   explorer: string;
   /** DexScreener chain slug, or null where DexScreener doesn't list the chain. */
   dexscreener: string | null;
-  /** Read-only: market data only, no trading or calls on this chain yet. */
+  /** Read-only: market data only, no trading on this chain yet. */
   readOnly: boolean;
+  /** Calls (callouts) can be posted and are shown on this chain's token pages and trenches. */
+  calls: boolean;
   /** This chain's indexer API. */
   apiUrl: string;
   /** Launchpads the trenches filter offers. */
@@ -42,6 +49,7 @@ export const CHAIN_COOKIE = 'rushr_chain';
 export const CHAINS: Record<ChainSlug, WebChain> = {
   robinhood: {
     id: 4663,
+    kind: 'evm',
     slug: 'robinhood',
     name: 'Robinhood Chain',
     short: 'Robinhood',
@@ -57,12 +65,14 @@ export const CHAINS: Record<ChainSlug, WebChain> = {
     explorer: 'https://robinhoodchain.blockscout.com',
     dexscreener: 'robinhood',
     readOnly: false,
+    calls: true,
     apiUrl: process.env.NEXT_PUBLIC_API_URL ?? 'https://api.rushr.trade',
     launchpads: ['uniswap-v4', 'pons', 'pons-v3', 'qhooks'],
     color: '#CCFF00',
   },
   elysium: {
     id: 99901,
+    kind: 'evm',
     slug: 'elysium',
     name: 'Elysium',
     short: 'Elysium',
@@ -78,9 +88,32 @@ export const CHAINS: Record<ChainSlug, WebChain> = {
     dexscreener: null,
     // Trading on Elysium turns on with NEXT_PUBLIC_ELYSIUM_TRADING=1 (its ledger, fees and cashback must be live first).
     readOnly: process.env.NEXT_PUBLIC_ELYSIUM_TRADING !== '1',
+    calls: process.env.NEXT_PUBLIC_ELYSIUM_TRADING === '1',
     apiUrl: process.env.NEXT_PUBLIC_API_URL_ELYSIUM ?? 'https://api-elysium.rushr.trade',
     launchpads: ['montra', 'uniswap-v4'],
     color: '#7DD3C0',
+  },
+  solana: {
+    id: 792703809,
+    kind: 'solana',
+    slug: 'solana',
+    name: 'Solana',
+    short: 'Solana',
+    nativeSymbol: 'SOL',
+    quoteLabels: {
+      // wSOL and USDC mints (lowercased, see quoteLabels).
+      so11111111111111111111111111111111111111112: 'SOL',
+      epjfwdd5aufqssqem2qn1xzybapc8g4wegggkzwytdt1v: 'USDC',
+    },
+    explorer: 'https://solscan.io',
+    dexscreener: 'solana',
+    // View only: pump.fun data, safety checks and calls. Trading comes with the full Solana release.
+    readOnly: true,
+    // Calls work without trading: priced from the Solana API by the home worker (agents/remote-market.ts).
+    calls: true,
+    apiUrl: process.env.NEXT_PUBLIC_API_URL_SOLANA ?? 'https://api-solana.rushr.trade',
+    launchpads: ['pump'],
+    color: '#9945FF',
   },
 };
 
@@ -90,7 +123,15 @@ export const HOME_CHAIN = CHAINS.robinhood;
  * Chains switched on in this build. Elysium joins with NEXT_PUBLIC_ELYSIUM=1 once its indexer is live; until
  * then the chain menu hides it and a stale cookie or ?chain=elysium falls back to Robinhood Chain.
  */
-export const LIVE_CHAINS: WebChain[] = [HOME_CHAIN, ...(process.env.NEXT_PUBLIC_ELYSIUM === '1' ? [CHAINS.elysium] : [])];
+export const LIVE_CHAINS: WebChain[] = [
+  HOME_CHAIN,
+  ...(process.env.NEXT_PUBLIC_ELYSIUM === '1' ? [CHAINS.elysium] : []),
+  // Solana (pump.fun, view only) joins with NEXT_PUBLIC_SOLANA=1.
+  ...(process.env.NEXT_PUBLIC_SOLANA === '1' ? [CHAINS.solana] : []),
+];
+
+/** Live chains members trade and hold on with their EVM wallet (profiles, PnL, balances). */
+export const EVM_LIVE_CHAINS: WebChain[] = LIVE_CHAINS.filter((c) => c.kind === 'evm');
 
 /** A cookie or query value → a live chain (anything unknown or switched off is Robinhood Chain). */
 export const chainOf = (slug: string | null | undefined): WebChain => LIVE_CHAINS.find((c) => c.slug === slug) ?? HOME_CHAIN;
@@ -104,6 +145,14 @@ export const chainOf = (slug: string | null | undefined): WebChain => LIVE_CHAIN
 export const CHAIN: WebChain =
   typeof document === 'undefined' ? HOME_CHAIN : chainOf(document.cookie.match(/(?:^|;\s*)rushr_chain=([a-z]+)/)?.[1]);
 
+/**
+ * The chain a member's wallet lives on for this page: the page's chain when it's an EVM chain, else Robinhood
+ * Chain. Members have one EVM wallet; on Solana's view-only pages, balances, PnL and the wallet panel stay on
+ * the home chain (Solana wallets come with the full Solana release).
+ */
+export const walletChainOf = (c: WebChain): WebChain => (c.kind === 'evm' ? c : HOME_CHAIN);
+export const WALLET_CHAIN: WebChain = walletChainOf(CHAIN);
+
 /** Switch chains: remember the choice for a year and reload into the trenches. */
 export function switchChain(slug: ChainSlug) {
   document.cookie = `${CHAIN_COOKIE}=${slug}; path=/; max-age=31536000; samesite=lax${location.protocol === 'https:' ? '; secure' : ''}`;
@@ -111,4 +160,35 @@ export function switchChain(slug: ChainSlug) {
 }
 
 export const explorerOf = (c: WebChain) => c.explorer;
+
+const EVM_ADDRESS = /^0x[0-9a-fA-F]{40}$/;
+/** Base58, 32 to 44 characters: the shape of a Solana public key (a full check decodes it; the API does). */
+const SOLANA_ADDRESS = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+export const isEvmAddress = (s: string) => EVM_ADDRESS.test(s);
+export const isSolanaAddress = (s: string) => SOLANA_ADDRESS.test(s);
+
+/** Whether `s` is an address on chain `c` (trimmed input). */
+export const isChainAddress = (c: Pick<WebChain, 'kind'>, s: string) => (c.kind === 'solana' ? isSolanaAddress(s) : isEvmAddress(s));
+
+/** An address as this chain keys it: lowercase on EVM chains, untouched on Solana (base58 is case-sensitive). */
+export const normAddress = (c: Pick<WebChain, 'kind'>, s: string) => (c.kind === 'solana' ? s.trim() : s.trim().toLowerCase());
+
+/**
+ * An address in any live chain's format, keyed for that chain: 0x addresses lowercased, base58 kept as-is.
+ * For code that doesn't know the chain (the topbar search, links pasted from elsewhere).
+ */
+export const normAnyAddress = (s: string) => (isEvmAddress(s.trim()) ? s.trim().toLowerCase() : s.trim());
+
+/** The chain a pasted address belongs to by its format (0x → the page's EVM chain, base58 → Solana if live). */
+export const chainOfAddress = (s: string, fallback: WebChain): WebChain | null => {
+  if (isEvmAddress(s)) return fallback.kind === 'evm' ? fallback : HOME_CHAIN;
+  if (isSolanaAddress(s)) return LIVE_CHAINS.find((c) => c.kind === 'solana') ?? null;
+  return null;
+};
+
+/** Explorer link for a token, wallet/account or transaction on chain `c` (Solscan calls wallets /account/). */
+export function explorerUrl(c: Pick<WebChain, 'kind' | 'explorer'>, kind: 'token' | 'address' | 'tx', id: string): string {
+  const path = kind === 'address' && c.kind === 'solana' ? 'account' : kind;
+  return `${c.explorer}/${path}/${id}`;
+}
 export const dexscreenerOf = (c: WebChain, token: string) => (c.dexscreener ? `https://dexscreener.com/${c.dexscreener}/${token}` : null);

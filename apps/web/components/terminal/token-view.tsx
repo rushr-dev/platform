@@ -6,6 +6,7 @@ import { CaretLeft, CaretRight, Check, CheckCircle, Copy, Info, Lightning, Warni
 import { API_URL, type Candle, type SignalReason, type TokenDetail } from '@/lib/api';
 import { ageLong, compact, dateTimeUtc, dateUtc, dexscreenerUrl, quoteLabel, LAUNCHPAD_LABEL, nf, pct, pctSigned, price, short, usd, usdSigned } from '@/lib/format';
 import { useChain } from '@/lib/chain-context';
+import { explorerUrl } from '@/lib/chain';
 import { useTopic } from '@/lib/feed/react';
 import { tokenSpec, type ServerStats, type TokenState } from '@/lib/feed/topics';
 import { useNow } from '@/lib/now';
@@ -206,12 +207,12 @@ export function TokenView({
     <div className={`h-full overflow-y-auto lg:overflow-hidden ${!pro && trading ? 'pb-20 lg:pb-0' : ''}`}>
       <div
         className={`grid gap-2 p-2 lg:h-full lg:min-h-0 lg:grid-cols-[minmax(0,1fr)_340px] ${
-          chain.readOnly ? '' : callsOpen ? 'xl:grid-cols-[300px_minmax(0,1fr)_340px]' : 'xl:grid-cols-[40px_minmax(0,1fr)_340px]'
+          !chain.calls ? '' : callsOpen ? 'xl:grid-cols-[300px_minmax(0,1fr)_340px]' : 'xl:grid-cols-[40px_minmax(0,1fr)_340px]'
         }`}
       >
         {/* Wide screens: calls in their own column, collapsible so the chart can take the room. */}
-        {/* No calls on a read-only chain (Elysium for now): members aren't there yet. */}
-        {wide && !chain.readOnly && (
+        {/* No calls column where the chain has calls off (WebChain.calls). Solana has calls without trading. */}
+        {wide && chain.calls && (
           <section className="flex min-h-0 flex-col overflow-hidden rounded-2xl border border-white/[0.06] bg-surface" aria-label={`Calls on ${t.symbol}`}>
             {callsOpen ? (
               <>
@@ -328,7 +329,7 @@ export function TokenView({
               )}
               {!chain.readOnly && <PositionCard t={t} position={position} supply={supply} />}
               {t.address.toLowerCase() === RUSHR_TOKEN && <HolderTiers />}
-              {!chain.readOnly && <ThesisBox t={t} position={position} />}
+              {chain.calls && <ThesisBox t={t} position={position} />}
               <About
                 t={t}
                 server={live.data.stats}
@@ -514,7 +515,7 @@ function Header({ t, pools, priceNow, serverNow }: { t: TokenDetail; pools: Pool
               {known(t.created_at) ? ageLong(created, now) : 'age —'}
             </span>
             <span>·</span>
-            <a href={`${chain.explorer}/token/${t.address}`} target="_blank" rel="noreferrer" className="rounded bg-white/[0.05] px-1.5 py-px hover:text-ink">
+            <a href={explorerUrl(chain, 'token', t.address)} target="_blank" rel="noreferrer" className="rounded bg-white/[0.05] px-1.5 py-px hover:text-ink">
               Explorer
             </a>
             {dexscreenerUrl(t.address, chain) && (
@@ -931,7 +932,7 @@ function DevRecord({ t }: { t: TokenDetail }) {
         <h2 className="text-sm font-semibold">Dev record</h2>
         {SHOW_SERIAL_DEV && t.serial_launcher && <span className="rounded-md bg-risk-high/15 px-1.5 py-0.5 text-[10px] font-semibold text-risk-high">serial launcher</span>}
       </div>
-      <a href={`${chain.explorer}/address/${t.deployer}`} target="_blank" rel="noreferrer" className="mt-1 block font-mono text-xs text-muted hover:text-ink">
+      <a href={explorerUrl(chain, 'address', t.deployer)} target="_blank" rel="noreferrer" className="mt-1 block font-mono text-xs text-muted hover:text-ink">
         {short(t.deployer)}
       </a>
       {d ? (
@@ -1011,12 +1012,9 @@ function Tabs({
   const chain = useChain();
   const tabs: [Tab, string][] = [
     ['trades', 'Trades'],
-    ...(chain.readOnly
-      ? []
-      : ([
-          ['calls', callsCount ? `Calls ${callsCount}` : 'Calls'],
-          ['fomo', thesesCount ? `FOMO theses ${thesesCount}` : 'FOMO theses'],
-        ] as [Tab, string][])),
+    ...(chain.calls ? ([['calls', callsCount ? `Calls ${callsCount}` : 'Calls']] as [Tab, string][]) : []),
+    // FOMO theses live on the trading chains' indexers only.
+    ...(chain.readOnly ? [] : ([['fomo', thesesCount ? `FOMO theses ${thesesCount}` : 'FOMO theses']] as [Tab, string][])),
     ['holders', `Holders ${nf.format(holdersCount)}`],
     ['traders', 'Top traders'],
     ['early', 'Early buyers'],

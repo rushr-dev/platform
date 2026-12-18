@@ -1,6 +1,7 @@
 'use client';
 
 import { API_URL } from '../api';
+import { CHAIN } from '../chain';
 import {
   blockTimeOf,
   fromV1,
@@ -98,6 +99,12 @@ const HELLO_TIMEOUT_MS = 2_000;
 /** Socket down this long → topics start polling their HTTP snapshot. */
 const FALLBACK_AFTER_MS = 3_000;
 const FALLBACK_POLL_MS = 15_000;
+/**
+ * Chains whose API has no live socket yet (Solana, view only): topics poll their HTTP snapshot from the start,
+ * more often than the socket-down fallback, instead of retrying a /ws that isn't there.
+ */
+const NO_SOCKET = CHAIN.kind === 'solana';
+const POLL_ONLY_MS = 4_000;
 const READY: Hydration = { state: 'ready' };
 
 class Entry<S> {
@@ -178,7 +185,8 @@ class FeedClient {
     }
     const entry = e;
     if (entry.refs++ === 0) this.open(key, entry);
-    this.connect();
+    if (NO_SOCKET) this.startFallback(key, entry);
+    else this.connect();
     let released = false;
     return () => {
       if (released) return;
@@ -302,14 +310,14 @@ class FeedClient {
   private startFallback<S>(topic: string, e: Entry<S>) {
     if (!e.spec.fetchSnapshot || e.pollTimer) return;
     e.pollTimer = setInterval(() => {
-      if (this.status.connected) {
+      if (this.status.connected && !NO_SOCKET) {
         clearInterval(e.pollTimer);
         e.pollTimer = undefined;
         return;
       }
       if (e.view.phase !== 'fallback') e.set({ phase: 'fallback' });
       void this.httpSnapshot(topic, e);
-    }, FALLBACK_POLL_MS);
+    }, NO_SOCKET ? POLL_ONLY_MS : FALLBACK_POLL_MS);
   }
 
   private deliver(topic: string, delta: Delta, epoch?: string) {
