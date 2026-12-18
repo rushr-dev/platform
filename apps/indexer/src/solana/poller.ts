@@ -4,6 +4,8 @@ import { SOLANA_PROGRAMS, type SolanaTxLogs } from '@rushr/core';
 import { solanaDbUrl, type SolanaEnv } from './env';
 import { SolanaPipeline, resolveSolanaMetadata, type SolanaBatchStats } from './pipeline';
 import { SolanaRpc, solUsd } from './rpc';
+import { TrendWindow } from './trending';
+import { SignalsThrottle, ensureSolanaIndexes, refreshSolanaSignals } from './signals';
 
 /**
  * The Solana deployment's poller (bound as CHAIN_POLLER in the solana env; its own worker and Durable Object class).
@@ -14,6 +16,9 @@ import { SolanaRpc, solUsd } from './rpc';
  * and fetch those transactions (bounded: follow-head only, like Elysium's first deploy).
  *
  * The alarm runs every ~2s: it reopens a dropped socket, flushes, and refreshes SOL/USD once a minute.
+ * After each batch, the safety signals of the tokens it touched are refreshed in the background (solana/signals.ts:
+ * each token at most every few minutes, one run at a time). Token metadata (icon, socials) that couldn't be
+ * loaded at launch is retried with backoff from Durable Object storage (`meta:<mint>` keys), not the database.
  * Nothing runs unless SOLANA_INGEST=1 (the feature flag) and the poller isn't paused.
  */
 
@@ -23,6 +28,14 @@ const FLUSH_MS = 1_000;
 /** Most transactions one gap fill fetches per program (~1-2 minutes of pump.fun at peak). */
 const GAP_MAX_TXS = 800;
 const SOL_USD_EVERY_MS = 60_000;
+/** How often the in-memory 1h trending list is saved for /tokens/trending (solana/trending.ts). */
+const TRENDING_EVERY_MS = 60_000;
+/** Metadata retries: wait 30s, 2m, 8m, 32m after each failure, then give up (the IPFS document never appeared). */
+const META_RETRY_BASE_MS = 30_000;
+const META_MAX_TRIES = 4;
+const META_RETRIES_PER_ALARM = 8;
+
+type MetaRetry = { uri: string; name: string; symbol: string; tries: number; next: number };
 
 type Cursor = Record<string, { signature: string; slot: number }>;
 
@@ -37,6 +50,11 @@ export class SolanaPoller extends DurableObject<SolanaEnv> {
   private queue: Promise<unknown> = Promise.resolve();
   private solUsdAt = 0;
   private needGapFill = true;
+  private indexesReady = false;
+  private signalsBusy = false;
+  private signalsThrottle = new SignalsThrottle();
+  private trend = new TrendWindow();
+  private trendAt = 0;
   private stats = {
     notifications: 0,
     batches: 0,
@@ -46,6 +64,8 @@ export class SolanaPoller extends DurableObject<SolanaEnv> {
     skippedSwaps: 0,
     truncated: 0,
     reconnects: 0,
+    signals: 0,
+    metaRetries: 0,
     gapTxs: 0,
     lastBatch: null as SolanaBatchStats | null,
     lastError: null as string | null,
@@ -101,10 +121,19 @@ export class SolanaPoller extends DurableObject<SolanaEnv> {
         this.solUsdAt = Date.now();
         await pipeline.setSolUsd(await solUsd(this.env.PYTH_HERMES_URL));
       }
+      if (!this.indexesReady) {
+        await ensureSolanaIndexes(this.sql!);
+        this.indexesReady = true;
+      }
       this.openSocket();
       if (this.needGapFill && this.connected) {
         this.needGapFill = false;
         await this.serial(() => this.gapFill());
+      }
+      await this.retryMetadata();
+      if (Date.now() - this.trendAt > TRENDING_EVERY_MS) {
+        this.trendAt = Date.now();
+        await this.trend.save(this.sql!);
       }
     } catch (err) {
       this.stats.lastError = `${new Date().toISOString()} ${String(err).slice(0, 300)}`;
@@ -205,6 +234,34 @@ export class SolanaPoller extends DurableObject<SolanaEnv> {
     this.stats.skippedSwaps += s.skippedSwaps;
     this.stats.truncated += s.truncated;
     this.stats.lastBatch = s;
+    this.trend.add(s.touched);
+    this.refreshSignals(s.touched);
+  }
+
+  /**
+   * Signals of the tokens a batch touched, in the background. One run at a time: while one is going, later
+   * batches' tokens are skipped (they come back on their next trade), so this never queues up behind a slow DB.
+   */
+  private refreshSignals(touched: SolanaBatchStats['touched']) {
+    const sql = this.sql;
+    if (this.signalsBusy || !sql || !touched.size) return;
+    const tokens = this.signalsThrottle.pick(touched);
+    if (!tokens.length) return;
+    this.signalsBusy = true;
+    this.ctx.waitUntil(
+      (async () => {
+        try {
+          for (const t of tokens) {
+            await refreshSolanaSignals(sql, t);
+            this.stats.signals++;
+          }
+        } catch (err) {
+          this.stats.lastError = `${new Date().toISOString()} signals: ${String(err).slice(0, 300)}`;
+        } finally {
+          this.signalsBusy = false;
+        }
+      })(),
+    );
   }
 
   /** Transactions the socket missed while it was down, back to the last signature written per program. */
@@ -244,9 +301,32 @@ export class SolanaPoller extends DurableObject<SolanaEnv> {
     this.ctx.waitUntil(
       (async () => {
         for (let i = 0; i < launches.length; i += 4) {
-          await Promise.all(launches.slice(i, i + 4).map((l) => resolveSolanaMetadata(sql, l.token, l.uri, l).catch(() => false)));
+          await Promise.all(
+            launches.slice(i, i + 4).map(async (l) => {
+              if (await resolveSolanaMetadata(sql, l.token, l.uri, l).catch(() => false)) return;
+              const retry: MetaRetry = { uri: l.uri, name: l.name, symbol: l.symbol, tries: 1, next: Date.now() + META_RETRY_BASE_MS };
+              await this.ctx.storage.put(`meta:${l.token}`, retry);
+            }),
+          );
         }
       })(),
+    );
+  }
+
+  /** Retry metadata that wasn't loadable at launch (IPFS documents often appear seconds after the create tx). */
+  private async retryMetadata() {
+    const sql = this.sql;
+    if (!sql) return;
+    const now = Date.now();
+    const pending = await this.ctx.storage.list<MetaRetry>({ prefix: 'meta:', limit: 200 });
+    const due = [...pending].filter(([, r]) => r.next <= now).slice(0, META_RETRIES_PER_ALARM);
+    await Promise.all(
+      due.map(async ([key, r]) => {
+        this.stats.metaRetries++;
+        const ok = await resolveSolanaMetadata(sql, key.slice(5), r.uri, r).catch(() => false);
+        if (ok || r.tries >= META_MAX_TRIES) await this.ctx.storage.delete(key);
+        else await this.ctx.storage.put(key, { ...r, tries: r.tries + 1, next: now + META_RETRY_BASE_MS * 4 ** r.tries });
+      }),
     );
   }
 }

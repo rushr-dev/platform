@@ -100,6 +100,11 @@ export interface TokenSnapshot {
    * wallets (not pools, burns or the token, and not part of one of its own swaps). Optional.
    */
   devMoves?: DevMove[];
+  /**
+   * Blocks after creation that count as the launch bundle, when the chain's block time differs from Robinhood
+   * Chain's (THRESHOLDS.bundleBlocks). Solana passes 0: a Jito bundle lands in the creation slot. Optional.
+   */
+  bundleBlocks?: bigint;
 }
 
 export interface DevMove {
@@ -310,7 +315,7 @@ export function classifyWallets(s: TokenSnapshot) {
   );
   // Bundle: buys in the creation block range, plus any early buyer sharing a funder with them or the dev.
   const devFunder = s.wallets[s.deployer]?.firstFunder ?? null;
-  const bundleCore = s.earlyBuys.filter((b) => b.block - s.createdBlock <= THRESHOLDS.bundleBlocks);
+  const bundleCore = s.earlyBuys.filter((b) => b.block - s.createdBlock <= (s.bundleBlocks ?? THRESHOLDS.bundleBlocks));
   const bundleFunders = new Set(
     [devFunder, ...bundleCore.map((b) => s.wallets[b.trader]?.firstFunder)].filter((f): f is string => !!f),
   );

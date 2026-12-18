@@ -1,11 +1,16 @@
 import { readFileSync } from 'node:fs';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+
+vi.mock('cloudflare:workers', () => ({ DurableObject: class {} }));
 import type { Sql } from 'postgres';
 import { WSOL_MINT, base64ToBytes, type SolanaTxLogs } from '@rushr/core';
 import { freshDb, pgAvailable } from '../../../packages/agents/test/pg';
 import { SolanaPipeline } from '../src/solana/pipeline';
 import type { SolanaRpc } from '../src/solana/rpc';
 import { tokenDetail, trenchesList, TRENCHES_DEFAULTS } from '../src/data';
+import solanaApi from '../src/solana/index';
+import { TrendWindow } from '../src/solana/trending';
+import { SignalsThrottle, ensureSolanaIndexes, refreshSolanaSignals } from '../src/solana/signals';
 
 /**
  * The Solana write path on real mainnet transactions (packages/core/test/fixtures/solana), into a throwaway
@@ -34,7 +39,12 @@ function stubRpc() {
 
 const ok = await pgAvailable();
 describe.skipIf(!ok)('Solana pipeline (local Postgres)', () => {
-  let db: { sql: Sql; drop: () => Promise<void> };
+  let db: { url: string; sql: Sql; drop: () => Promise<void> };
+  /** The Solana worker's API against the test database (waitUntil is a no-op). */
+  const api = async (path: string) => {
+    const res = await solanaApi.fetch(new Request(`http://x${path}`), { DATABASE_URL: db.url } as never, { waitUntil() {}, passThroughOnException() {} } as never);
+    return { status: res.status, body: (await res.json()) as Record<string, unknown> };
+  };
   let pipeline: SolanaPipeline;
   let rpc: ReturnType<typeof stubRpc>;
 
@@ -74,6 +84,70 @@ describe.skipIf(!ok)('Solana pipeline (local Postgres)', () => {
     expect(candle).toMatchObject({ interval: '1m', trades: 1 });
     const [pos] = await db.sql`select * from positions where token = ${MINT}`;
     expect(pos).toMatchObject({ wallet: CREATOR, buys: 1, sells: 0 });
+  });
+
+  it('computes safety signals from the Solana DB: dev share, the creation-slot bundle, holder count', async () => {
+    await ensureSolanaIndexes(db.sql);
+    await ensureSolanaIndexes(db.sql); // idempotent
+    const s = await refreshSolanaSignals(db.sql, MINT);
+    // The dev bought 247.6M of the 1B supply in the create tx: 24.8% held, and that buy is the launch bundle.
+    expect(s!.devPct).toBeCloseTo(24.8, 1);
+    expect(s!.top10Pct).toBeCloseTo(24.8, 1);
+    expect(s!.holders).toBe(1);
+    expect(s!.bundledPct).toBeCloseTo(24.8, 1);
+    expect(s!.snipersPct).toBe(0); // the dev's own buy isn't a snipe
+    expect(['low', 'medium', 'high']).toContain(s!.risk);
+    const [row] = await db.sql`select risk_level, (data->>'devPct')::float8 as dev from signals where token = ${MINT}`;
+    expect(row).toMatchObject({ risk_level: s!.risk, dev: s!.devPct });
+    const [t] = await db.sql`select holders from tokens where address = ${MINT}`;
+    expect(t!.holders).toBe(1);
+    const [d] = await db.sql`select launches from deployer_stats where deployer = ${CREATOR}`;
+    expect(d!.launches).toBe(1);
+  });
+
+  it('serves holders, signals, stats, search, trending and dev routes; rejects non-base58', async () => {
+    const h = await api(`/tokens/${MINT}/holders`);
+    expect(h.status).toBe(200);
+    expect(h.body).toMatchObject({ total: 1, source: 'trades' });
+    expect((h.body.holders as { wallet: string; tags: string[]; pct: number }[])[0]).toMatchObject({ wallet: CREATOR, tags: expect.arrayContaining(['dev']) });
+
+    expect((await api(`/tokens/${MINT}/signals`)).body).toMatchObject({ risk_level: expect.any(String) });
+    expect((await api(`/tokens/${MINT}/stats`)).status).toBe(200);
+    expect((await api(`/tokens/${MINT}/pools`)).body.pools).toHaveLength(1);
+    // Lowercasing a base58 mint makes it a different (or invalid) key: never matched.
+    expect([400, 404]).toContain((await api(`/tokens/${MINT.toLowerCase()}/holders`)).status);
+    expect((await api('/tokens/0x0000000000000000000000000000000000000001/stats')).status).toBe(400);
+
+    const byTicker = await api('/search?q=$humans');
+    expect((byTicker.body.tokens as { address: string; quote_symbol: string }[])[0]).toMatchObject({ address: MINT, quote_symbol: 'SOL' });
+    expect(((await api(`/search?q=${MINT}`)).body.tokens as unknown[]).length).toBe(1);
+
+    const tw = new TrendWindow();
+    tw.add(new Map([[MINT, { trades: 3, usd: 500 }]]));
+    await tw.save(db.sql);
+    const tr = await api('/tokens/trending');
+    expect((tr.body.tokens as { address: string; trend: { volume1h: number } }[])[0]).toMatchObject({ address: MINT, trend: { volume1h: 500, trades1h: 3 } });
+
+    const dev = await api(`/dev/${CREATOR}`);
+    expect(dev.body).toMatchObject({ deployer: CREATOR, stats: { launches: 1 } });
+  });
+
+  it('keeps a rolling 1h trending window', () => {
+    const tw = new TrendWindow();
+    const t0 = 1_800_000_000_000;
+    tw.add(new Map([['a', { trades: 1, usd: 10 }], ['b', { trades: 2, usd: 30 }]]), t0);
+    tw.add(new Map([['a', { trades: 1, usd: 25 }]]), t0 + 30 * 60_000);
+    expect(tw.top(t0 + 31 * 60_000).items.map((i) => [i.token, i.volume1h])).toEqual([['a', 35], ['b', 30]]);
+    // An hour after the first batch only the later one counts.
+    expect(tw.top(t0 + 61 * 60_000).items.map((i) => [i.token, i.volume1h])).toEqual([['a', 25]]);
+  });
+
+  it('throttles signals refreshes per token, busiest first', () => {
+    const th = new SignalsThrottle(60_000, 2);
+    const m = (o: Record<string, number>) => new Map(Object.entries(o).map(([k, trades]) => [k, { trades }]));
+    expect(th.pick(m({ a: 1, b: 5, c: 3 }), 0)).toEqual(['b', 'c']);
+    expect(th.pick(m({ a: 1, b: 5 }), 1_000)).toEqual(['a']);
+    expect(th.pick(m({ b: 5 }), 61_000)).toEqual(['b']);
   });
 
   it('is idempotent: the same transactions again (socket + gap fill overlap) change nothing', async () => {

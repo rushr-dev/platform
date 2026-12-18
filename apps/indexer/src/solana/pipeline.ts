@@ -41,6 +41,8 @@ export interface SolanaBatchStats {
   newTokens: string[];
   /** New launches' metadata URIs (icon and socials are fetched after the write). */
   newLaunches: { token: string; uri: string; name: string; symbol: string }[];
+  /** Tracked tokens this batch launched or traded: their swaps and USD volume in it (signals order, trending). */
+  touched: Map<string, { trades: number; usd: number }>;
 }
 
 /** Token stats are refreshed from the batch: price and cap from the last trade, 24h volume from swaps. */
@@ -185,6 +187,13 @@ export class SolanaPipeline {
       }
     });
     for (const p of pools) this.pools.set(p.id, p);
+    const touched = new Map<string, { trades: number; usd: number }>(fresh.map((l) => [l.token, { trades: 0, usd: 0 }]));
+    for (const { s, usd } of priced) {
+      const v = touched.get(s.token) ?? { trades: 0, usd: 0 };
+      v.trades++;
+      v.usd += usd ? Number(usd) : 0;
+      touched.set(s.token, v);
+    }
     if (this.tokens.size > 200_000) {
       // Bound memory on a long-lived object; load() refills the active set.
       this.tokens.clear();
@@ -202,6 +211,7 @@ export class SolanaPipeline {
       ms: Date.now() - started,
       newTokens: fresh.map((l) => l.token),
       newLaunches: fresh.map((l) => ({ token: l.token, uri: l.meta.uri, name: l.meta.name, symbol: l.meta.symbol })),
+      touched,
     };
   }
 

@@ -1,8 +1,11 @@
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import postgres, { type Sql } from 'postgres';
-import { SOLANA, USDC_MINT, WSOL_MINT, isSolanaAddress } from '@rushr/core';
-import { minuteCandles, subMinuteCandles, tokenDetail, trenchesList, walletPnl } from '../data';
+import { SOLANA, USDC_MINT, WSOL_MINT, isSolanaAddress, tagHolders } from '@rushr/core';
+import { minuteCandles, subMinuteCandles, tokenDetail, tokenPools, tokenSnapshot, tokenStats, tokenSummaries, trenchesList, walletPnl } from '../data';
+import { rankSearch, type SearchCandidate } from '../search';
+import { readTrending } from '../trending';
+import { solanaSnapshot } from './signals';
 import { walletTrades } from '../wallet-history';
 import { solanaDbUrl, solanaPoller, type SolanaEnv } from './env';
 
@@ -88,6 +91,47 @@ app.get('/tokens', async (c) => {
   return c.json({ column, tokens: tokens.map(solanaCard) }, 200, cache(2));
 });
 
+/** 1h volume leaders, kept by the poller (solana/trending.ts). */
+app.get('/tokens/trending', async (c) => {
+  const { at, rows } = await readTrending(c.var.sql);
+  const cards = await tokenSummaries(c.var.sql, { addresses: rows.map((r) => r.token) });
+  const byAddr = new Map(cards.map((t) => [t.address as string, t]));
+  // The EVM featured tokens aren't on Solana, so they drop out here (no card).
+  const tokens = rows.flatMap((r) => {
+    const card = byAddr.get(r.token);
+    return card ? [{ ...solanaCard(card), trend: { volume1h: r.volume1h, trades1h: r.trades1h, calls1h: r.calls1h, featured: false } }] : [];
+  });
+  return c.json({ updatedAt: at, tokens }, 200, cache(30));
+});
+
+/**
+ * Search by mint address or exact ticker. Unlike the EVM search there's no name or prefix match: a substring
+ * search over millions of pump.fun launches has no index to use (tokens_lower_symbol_idx covers exact tickers).
+ */
+app.get('/search', async (c) => {
+  const q = (c.req.query('q') ?? '').trim().replace(/^\$/, '');
+  if (q.length < 2) return c.json({ tokens: [] });
+  const sql = c.var.sql;
+  const rows = await sql<SearchCandidate[]>`
+    select t.address, t.symbol, t.name, t.status, t.holders, 0 as airdropped,
+      (s.data->>'spam')::bool as spam, (s.data->>'copycat')::bool as copycat,
+      t.liquidity_usd::float8 as liquidity_usd, t.volume_24h_usd::float8 as volume_24h_usd
+    from tokens t left join signals s on s.token = t.address
+    where ${isSolanaAddress(q) ? sql`t.address = ${q}` : sql`lower(t.symbol) = lower(${q})`}
+    order by t.holders desc limit 200`;
+  const order = rankSearch(rows, q).map((r) => r.address);
+  const cards = await tokenSummaries(sql, { addresses: order });
+  const at = new Map(order.map((a, i) => [a, i]));
+  cards.sort((x, y) => (at.get(String(x.address)) ?? 99) - (at.get(String(y.address)) ?? 99));
+  return c.json({ tokens: cards.map(solanaCard) }, 200, cache(5));
+});
+
+/** Rejects anything that isn't a base58 32-byte key before a route touches the database. */
+app.use('/tokens/:address/*', async (c, next) => {
+  if (!isSolanaAddress(c.req.param('address') ?? '')) return c.json({ error: 'bad address' }, 400);
+  await next();
+});
+
 app.get('/tokens/:address', async (c) => {
   const token = c.req.param('address');
   if (!isSolanaAddress(token)) return c.json({ error: 'bad address' }, 400);
@@ -122,6 +166,61 @@ app.get('/tokens/:address/candles', async (c) => {
   }
   const intervals: Record<string, string> = { '1m': '1 minute', '5m': '5 minutes', '15m': '15 minutes', '1h': '1 hour', '4h': '4 hours', '1d': '1 day' };
   return c.json({ candles: await minuteCandles(c.var.sql, token, intervals[iv] ?? '1 minute', hours) }, 200, cache(2));
+});
+
+/**
+ * Holders with tags, largest first, in the EVM route's shape. On Solana they're trade-based (bought minus sold per
+ * wallet; see solana/signals.ts), so `source: 'trades'` tells the web to label them as such. No pools or burns are
+ * listed: the bonding curve and PumpSwap pools never appear as traders.
+ */
+app.get('/tokens/:address/holders', async (c) => {
+  const snapshot = await solanaSnapshot(c.var.sql, c.req.param('address'));
+  if (!snapshot) return c.json({ error: 'not found' }, 404);
+  const tags = tagHolders(snapshot);
+  const supply = Number(snapshot.totalSupply);
+  const holders = snapshot.holders.map((h) => ({
+    wallet: h.wallet,
+    amount: h.amount.toString(),
+    tags: (tags[h.wallet] ?? []) as string[],
+    excluded: false,
+    funder: null,
+    pct: supply ? (Number(h.amount) / supply) * 100 : 0,
+  }));
+  return c.json({ holders, total: snapshot.holderCount, source: 'trades' }, 200, cache(5));
+});
+
+app.get('/tokens/:address/stats', async (c) => {
+  const token = c.req.param('address');
+  return c.json((await tokenStats(c.var.sql, [token])).get(token), 200, cache(2));
+});
+
+app.get('/tokens/:address/pools', async (c) => {
+  // No RPC: pump curve and PumpSwap liquidity isn't measured yet (liquidity_usd stays null).
+  const pools = await tokenPools(c.var.sql, null, c.req.param('address'));
+  if (!pools) return c.json({ error: 'not found' }, 404);
+  return c.json({ pools }, 200, cache(30));
+});
+
+app.get('/tokens/:address/signals', async (c) => {
+  const [row] = await c.var.sql`select data, risk_level, verdict, updated_at from signals where token = ${c.req.param('address')}`;
+  return row ? c.json(row, 200, cache(5)) : c.json({ error: 'not found' }, 404);
+});
+
+/** The realtime `token:` snapshot shape, for server rendering (Solana has no live socket yet: clients poll). */
+app.get('/tokens/:address/snapshot', async (c) => {
+  const snap = await tokenSnapshot(c.var.sql, null, c.req.param('address'));
+  if (!snap) return c.json({ error: 'not found' }, 404);
+  return c.json({ ...snap, card: solanaCard(snap.card), state: 'live', source: 'index' }, 200, cache(2));
+});
+
+/** A creator's record and launches. */
+app.get('/dev/:address', async (c) => {
+  const dev = c.req.param('address');
+  if (!isSolanaAddress(dev)) return c.json({ error: 'bad address' }, 400);
+  const sql = c.var.sql;
+  const [stats] = await sql`select * from deployer_stats where deployer = ${dev}`;
+  const tokens = await sql<{ address: string }[]>`select address from tokens where deployer = ${dev} order by created_at desc limit 100`;
+  return c.json({ deployer: dev, stats: stats ?? null, tokens: (await tokenSummaries(sql, { addresses: tokens.map((t) => t.address) })).map(solanaCard) }, 200, cache(10));
 });
 
 app.get('/wallets/:address/trades', async (c) => {
