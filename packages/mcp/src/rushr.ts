@@ -3,7 +3,7 @@ import { ponsCurveAbi, ponsFactoryAbi } from '@rushr/trade/abis';
 import { ROBINHOOD_TRADE } from '@rushr/trade/addresses';
 import { viemChainOf } from '@rushr/trade/chain';
 import { ApiError, type Api } from './api.ts';
-import type { ChainConfig, ChainName, Config } from './config.ts';
+import type { ChainConfig, ChainName, Config, ViewChainName } from './config.ts';
 import { checkBuyCaps, checkFeeUnpaid, checkImpact, checkSafety, GuardError, isCurve, isPairCurve, probeAmount, splitImpact, vetBuild, type Built, type FeeUnpaid, type ImpactSplit, type PairRoute, type Quote, type Safety, type SpendLedger, type UnsignedTx } from './guards.ts';
 import { usdToWei, weiToUsd, type NativeUsd } from './price.ts';
 import { createWalletFile, type AgentWallet } from './wallet.ts';
@@ -68,6 +68,8 @@ export interface Deps {
   api: Api;
   /** Each chain's own API (market data and trade builds). Defaults to the home API. */
   chainApi?: (chain: ChainName) => Api;
+  /** Solana's API (view only). Defaults to the home API (tests). */
+  solanaApi?: Api;
   wallet: AgentWallet | null;
   /** One ChainIO per chain, or a single one for every chain (tests). */
   chain: ChainIO | ((chain: ChainName) => ChainIO);
@@ -749,7 +751,8 @@ export class Rushr {
 
   // ------------------------------------------------------------------ reads (no wallet needed)
 
-  async scan(i: { column: 'new' | 'almost' | 'migrated'; limit: number } & OnChain) {
+  async scan(i: { column: 'new' | 'almost' | 'migrated'; limit: number; chain?: ViewChainName }) {
+    if (i.chain === 'solana') return this.solanaScan(i);
     const c = this.on(i.chain);
     const r = await c.api<{ tokens: { address: string; symbol: string; name?: string; status?: string; launchpad?: string | null; price_usd?: number | null; market_cap_usd?: number | null; liquidity_usd?: number | null; volume_24h_usd?: number | null; holders?: number | null; risk?: string | null; buy_tax_bps?: number | null; sell_tax_bps?: number | null }[] }>('GET', `/tokens`, { auth: false, query: { column: i.column } });
     return {
@@ -759,9 +762,10 @@ export class Rushr {
     };
   }
 
-  async token(address: Address, chain?: ChainName) {
+  async token(address: string, chain?: ViewChainName) {
+    if (chain === 'solana') return this.solanaToken(address);
     const c = this.on(chain);
-    const a = address.toLowerCase();
+    const a = evmAddress(address);
     const [detail, safety] = await Promise.all([c.api<Record<string, unknown>>('GET', `/tokens/${a}`, { auth: false }), c.api<{ safety: Safety }>('GET', `/v1/tokens/${a}/safety`).then((r) => r.safety).catch((e) => ({ error: errText(e) }))]);
     const pick = (k: string) => detail[k] ?? null;
     return {
@@ -789,9 +793,10 @@ export class Rushr {
    * holders, wallets sharing a funder, wallets one funded, and token transfers between them. A summary, not the
    * whole graph: top 10 holders, the largest clusters and tag totals.
    */
-  async holders(address: Address, chain?: ChainName) {
+  async holders(address: string, chain?: ViewChainName) {
+    if (chain === 'solana') return this.solanaHolders(address);
     const c = this.on(chain);
-    const a = address.toLowerCase();
+    const a = evmAddress(address);
     const m = await c.api<{
       nodes: { wallet: string; pct: number; tags: string[]; funder: string | null }[];
       edges: { a: string; b: string; kind: 'shared-funder' | 'funded' | 'transfer' }[];
@@ -825,6 +830,131 @@ export class Rushr {
       tags,
       top: m.nodes.slice(0, 10).map((n) => ({ wallet: n.wallet, pct: r2(n.pct), tags: n.tags, funder: n.funder })),
       map: `https://app.rushr.trade/token/${a}${c.name === 'elysium' ? '?chain=elysium' : ''}`,
+    };
+  }
+
+  /** Token search by symbol, name or address (GET /search) on one chain, best match first. */
+  async search(i: { query: string; limit: number; chain?: ViewChainName }) {
+    const name = i.chain ?? this.d.cfg.chain;
+    const api = name === 'solana' ? this.sol() : this.on(name).api;
+    const r = await api<{ tokens: SearchCard[] }>('GET', '/search', { auth: false, query: { q: i.query } });
+    return {
+      chain: name,
+      query: i.query,
+      tokens: r.tokens.slice(0, i.limit).map((t) => ({
+        address: t.address,
+        symbol: t.symbol,
+        name: t.name ?? null,
+        status: t.status ?? null,
+        priceUsd: t.price_usd ?? null,
+        mcapUsd: t.market_cap_usd ?? null,
+        vol24hUsd: t.volume_24h_usd ?? null,
+        holders: t.holders ?? null,
+        risk: t.risk ?? null,
+      })),
+      ...(name === 'solana' ? { note: 'Solana search matches an exact ticker or a mint address.' } : {}),
+    };
+  }
+
+  // ------------------------------------------------------------------ Solana (view only)
+
+  private sol(): Api {
+    return this.d.solanaApi ?? this.d.api;
+  }
+
+  /** Solana mints are base58 and case-sensitive: never lowercased. */
+  private solMint(address: string): string {
+    if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(address)) throw new GuardError('invalid_address', `"${address}" is not a Solana mint address`);
+    return address;
+  }
+
+  private async solanaScan(i: { column: 'new' | 'almost' | 'migrated'; limit: number }) {
+    const r = await this.sol()<{ tokens: SolanaCard[] }>('GET', '/tokens', { auth: false, query: { column: i.column } });
+    return {
+      chain: 'solana' as const,
+      column: i.column,
+      tokens: r.tokens.slice(0, i.limit).map((t) => ({
+        address: t.address,
+        symbol: t.symbol,
+        tradeVia: null,
+        venue: t.status === 'migrated' ? 'pumpswap' : 'pump-curve',
+        bondingProgress: t.bonding_progress ?? null,
+        priceUsd: t.price_usd ?? null,
+        mcapUsd: t.market_cap_usd ?? null,
+        vol24hUsd: t.volume_24h_usd ?? null,
+        holders: t.holders ?? null,
+        risk: t.risk ?? null,
+        verdict: t.verdict ?? null,
+      })),
+      note: SOLANA_VIEW_ONLY,
+    };
+  }
+
+  private async solanaToken(address: string) {
+    const a = this.solMint(address);
+    const [d, signals] = await Promise.all([
+      this.sol()<SolanaCard & Record<string, unknown>>('GET', `/tokens/${a}`, { auth: false }),
+      this.sol()<{ data: { reasons?: { text: string; level: string }[]; dev?: Record<string, unknown> } | null }>('GET', `/tokens/${a}/signals`, { auth: false })
+        .then((r) => r.data)
+        .catch(() => null),
+    ]);
+    return {
+      chain: 'solana' as const,
+      address: a,
+      symbol: d.symbol,
+      name: d.name ?? null,
+      status: d.status ?? null,
+      launchpad: d.launchpad ?? null,
+      venue: d.status === 'migrated' ? 'pumpswap' : 'pump-curve',
+      bondingProgress: d.bonding_progress ?? null,
+      tradeVia: null,
+      priceUsd: d.price_usd ?? null,
+      mcapUsd: d.market_cap_usd ?? null,
+      athMcapUsd: d.ath_market_cap_usd ?? null,
+      vol24hUsd: d.volume_24h_usd ?? null,
+      holders: d.holders ?? null,
+      createdAt: d.created_at ?? null,
+      safety: {
+        riskLevel: d.risk ?? null,
+        verdict: d.verdict ?? null,
+        reasons: signals?.reasons ?? [],
+        top10Pct: d.top10_pct ?? null,
+        devPct: d.dev_pct ?? null,
+        bundledPct: d.bundled_pct ?? null,
+        snipersPct: d.snipers_pct ?? null,
+        devActivity: d.dev_activity ?? null,
+        dev: signals?.dev ?? null,
+        serialLauncher: d.serial_launcher ?? null,
+        copycat: d.copycat ?? null,
+      },
+      page: `https://app.rushr.trade/token/${a}?chain=solana`,
+      note: SOLANA_VIEW_ONLY,
+    };
+  }
+
+  private async solanaHolders(address: string) {
+    const a = this.solMint(address);
+    const r = await this.sol()<{ holders: { wallet: string; pct: number; tags: string[]; funder: string | null; excluded?: boolean }[] }>('GET', `/tokens/${a}/holders`, { auth: false });
+    const r2 = (n: number) => Math.round(n * 100) / 100;
+    const held = r.holders.filter((h) => !h.excluded);
+    const top10Pct = r2(held.slice(0, 10).reduce((t, h) => t + h.pct, 0));
+    const tags: Record<string, { holders: number; pct: number }> = {};
+    for (const h of held) for (const t of h.tags) {
+      const e = (tags[t] ??= { holders: 0, pct: 0 });
+      e.holders += 1;
+      e.pct = r2(e.pct + h.pct);
+    }
+    const tagLine = Object.entries(tags).map(([t, v]) => `${t}: ${v.holders} wallet${v.holders > 1 ? 's' : ''} with ${v.pct}%`).join('; ');
+    return {
+      chain: 'solana' as const,
+      address: a,
+      summary: `Top 10 hold ${top10Pct}% of supply (the bonding curve and pools left out).${tagLine ? ` Tagged: ${tagLine}.` : ''}`,
+      holdersListed: held.length,
+      top10Pct,
+      tags,
+      top: held.slice(0, 10).map((h) => ({ wallet: h.wallet, pct: r2(h.pct), tags: h.tags, funder: h.funder })),
+      page: `https://app.rushr.trade/token/${a}?chain=solana`,
+      note: 'Solana holders are counted from indexed trades; wallets linked by a shared funder are not mapped yet.',
     };
   }
 
@@ -900,6 +1030,30 @@ const round2 = (n: number) => Math.round(n * 100) / 100;
  * no curve) on Uniswap; PONS tokens still on their bonding curve on the curve (Rushr's fee then follows as a
  * separate transfer). Other launchpads' pre-graduation tokens aren't tradable through the API (null).
  */
+/** EVM read tools take any address string (Solana mints too); refuse a non-0x one with a hint. */
+function evmAddress(address: string): string {
+  if (!/^0x[0-9a-fA-F]{40}$/.test(address)) throw new GuardError('invalid_address', `"${address}" is not a 0x address. For a Solana mint, pass chain: "solana".`);
+  return address.toLowerCase();
+}
+
+const SOLANA_VIEW_ONLY = 'Solana is view only on Rushr for now: no buy, sell, quote or callouts from this server.';
+
+type SearchCard = { address: string; symbol: string; name?: string | null; status?: string | null; price_usd?: number | null; market_cap_usd?: number | null; volume_24h_usd?: number | null; holders?: number | null; risk?: string | null };
+type SolanaCard = SearchCard & {
+  launchpad?: string | null;
+  bonding_progress?: number | null;
+  ath_market_cap_usd?: number | null;
+  verdict?: string | null;
+  created_at?: string | null;
+  top10_pct?: number | null;
+  dev_pct?: number | null;
+  bundled_pct?: number | null;
+  snipers_pct?: number | null;
+  dev_activity?: unknown;
+  serial_launcher?: boolean | null;
+  copycat?: boolean | null;
+};
+
 export function tradeVia(status: string | null | undefined, launchpad: string | null | undefined, chain: ChainName = 'robinhood'): 'uniswap' | 'pons-curve' | null {
   // Elysium: Montra launches start in a Uniswap v4 pool (graduating doesn't move them), so they trade on Uniswap
   // from the first block; Rushr routes v4 only there.

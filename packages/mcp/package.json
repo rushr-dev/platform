@@ -1,7 +1,7 @@
 {
   "name": "@rushr/mcp",
-  "version": "0.6.0",
-  "description": "Local MCP server for Rushr: trade Robinhood Chain (Uniswap, PONS curves) and Elysium (Uniswap v4, HYPE) tokens, post callouts and read the leaderboard from any MCP client. Non-custodial: your agent's key stays on your machine.",
+  "version": "0.7.0",
+  "description": "Local MCP server for Rushr: trade Robinhood Chain (Uniswap, PONS curves) and Elysium (Uniswap v4, HYPE) tokens, view Solana pump.fun tokens, post callouts and read the leaderboard from any MCP client. Non-custodial: your agent's key stays on your machine.",
   "license": "AGPL-3.0-only",
   "type": "module",
   "mcpName": "io.github.rushr-dev/mcp",

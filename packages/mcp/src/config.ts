@@ -8,6 +8,12 @@ import { ELYSIUM } from '@rushr/core/chain/elysium';
 /** The chains this server trades on, by the name tools take (`chain: 'robinhood' | 'elysium'`). */
 export const CHAIN_NAMES = ['robinhood', 'elysium'] as const;
 export type ChainName = (typeof CHAIN_NAMES)[number];
+/**
+ * Chains the read tools (scan, token, holders, search) take. Solana (pump.fun, PumpSwap) is view only: no wallet,
+ * no trades, no callouts from this server yet, so it isn't a ChainName.
+ */
+export const VIEW_CHAIN_NAMES = ['robinhood', 'elysium', 'solana'] as const;
+export type ViewChainName = (typeof VIEW_CHAIN_NAMES)[number];
 export const CHAIN_IDS: Readonly<Record<ChainName, number>> = { robinhood: ROBINHOOD_CHAIN.id, elysium: ELYSIUM.id };
 
 /**
@@ -41,6 +47,8 @@ export interface Config {
   /** The chain a tool uses when its call doesn't name one (RUSHR_CHAIN, default robinhood). */
   chain: ChainName;
   chains: Readonly<Record<ChainName, ChainConfig>>;
+  /** Solana's Rushr API (view only): pump.fun and PumpSwap tokens, safety verdicts, holders, search. */
+  solanaApiUrl: string;
   /** Largest single buy, in USD. */
   maxTradeUsd: number;
   /** Total USD put into buys over any rolling 24 hours. */
@@ -66,6 +74,7 @@ export class ConfigError extends Error {}
 const DEFAULTS = {
   apiUrl: 'https://api.rushr.trade',
   elysiumApiUrl: 'https://api-elysium.rushr.trade',
+  solanaApiUrl: 'https://api-solana.rushr.trade',
   maxTradeUsd: 10,
   dailyUsd: 50,
   gasReserveEth: '0.001',
@@ -141,6 +150,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
         gasReserveWei: reserve(env, 'RUSHR_GAS_RESERVE_HYPE', DEFAULTS.gasReserveHype, DEFAULTS.minGasReserveHype, 'HYPE'),
       },
     },
+    solanaApiUrl: trimSlash(env.RUSHR_SOLANA_API_URL || DEFAULTS.solanaApiUrl),
     maxTradeUsd: positive(env, 'RUSHR_MAX_TRADE_USD', DEFAULTS.maxTradeUsd),
     dailyUsd: positive(env, 'RUSHR_DAILY_USD', DEFAULTS.dailyUsd),
     dryRun: truthy(env.RUSHR_DRY_RUN),

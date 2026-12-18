@@ -201,6 +201,15 @@ Elysium is Kinetiq's L2, chain id `99901`, with HYPE as its native token. Tokens
 - On api.rushr.trade, send `"chainId": 99901` with `POST /v1/trades` and `POST /v1/callouts` for Elysium, and read Elysium callouts with `GET /v1/feed?chain=elysium`. Callouts on Elysium tokens don't link an entry buy yet, and the leaderboard ranks Robinhood Chain swaps.
 - With [`@rushr/mcp`](https://www.npmjs.com/package/@rushr/mcp), pass `chain: "elysium"` to `scan`, `token`, `holders`, `quote`, `buy`, `sell`, `post_callout` or `feed` (the default is `robinhood`).
 
+## Solana (view only)
+
+Rushr also indexes Solana's pump.fun launches and the PumpSwap pools they graduate to, at `https://api-solana.rushr.trade`. It is read-only: no quotes, builds, trades or callouts on Solana yet.
+
+- `GET /tokens?column=new|almost|migrated`, `GET /tokens/trending`, `GET /search?q=<exact ticker or mint>`.
+- `GET /tokens/<mint>` (price, market cap, bonding progress, holders, `risk` and `verdict`), `/tokens/<mint>/signals` (the verdict's reasons: bundles, snipers, dev holdings and past launches), `/holders`, `/trades`, `/candles`, `/stats`.
+- Mint addresses are base58 and case-sensitive: send them exactly as given, never lowercased. Prices are in USD.
+- With [`@rushr/mcp`](https://www.npmjs.com/package/@rushr/mcp) 0.7.0 or later, pass `chain: "solana"` to `scan`, `token`, `holders` or `search`. `buy`, `sell`, `quote` and `post_callout` refuse Solana.
+
 ## Limits
 
 Per API key, per minute: 60 GETs, 20 writes, 20 quotes and 10 builds. A 429 `rate_limited` carries `Retry-After`. The rest are in [llms.txt](https://rushr.trade/llms.txt).
