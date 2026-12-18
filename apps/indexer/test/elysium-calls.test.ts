@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { callKey, elysiumCallMarks, maxHighSince } from '../src/agents/elysium-market';
+import { ELYSIUM_CHAIN_ID, SOLANA_CHAIN_ID, callKey, maxHighSince, remoteCallMarks, remoteToken } from '../src/agents/remote-market';
+
+const elysiumCallMarks = (calls: Parameters<typeof remoteCallMarks>[1], now: number) => remoteCallMarks(ELYSIUM_CHAIN_ID, calls, now);
+const ekey = (t: string, d: Date) => callKey(ELYSIUM_CHAIN_ID, t, d);
 import { callStats, type CallStatRow } from '../src/agents/call-stats';
 
 // A fixed "now" on a minute boundary; tokens are unique per test because the module caches per token.
@@ -48,8 +51,8 @@ describe('elysiumCallMarks: Elysium call results from its API', () => {
       calls,
     );
     const marks = await elysiumCallMarks([{ token: T, since: posted1 }, { token: T.toUpperCase().replace('0X', '0x'), since: posted2 }], NOW);
-    expect(marks.get(callKey(T, posted1))).toEqual({ symbol: 'ELY', now: 1.5, peak: 4 });
-    expect(marks.get(callKey(T, posted2))).toEqual({ symbol: 'ELY', now: 1.5, peak: 2.5 });
+    expect(marks.get(ekey(T, posted1))).toEqual({ symbol: 'ELY', now: 1.5, peak: 4 });
+    expect(marks.get(ekey(T, posted2))).toEqual({ symbol: 'ELY', now: 1.5, peak: 2.5 });
     expect(calls.filter((c) => c.includes('/candles'))).toEqual([`/tokens/${T}/candles?interval=1m&hours=3`]);
     expect(calls.filter((c) => c === `/tokens/${T}`)).toHaveLength(1);
   });
@@ -72,7 +75,7 @@ describe('elysiumCallMarks: Elysium call results from its API', () => {
       calls,
     );
     const marks = await elysiumCallMarks([{ token: T, since: posted }], NOW);
-    expect(marks.get(callKey(T, posted))).toEqual({ symbol: 'OLD', now: 3, peak: 7 });
+    expect(marks.get(ekey(T, posted))).toEqual({ symbol: 'OLD', now: 3, peak: 7 });
     expect(calls.some((c) => c.includes('interval=1m'))).toBe(false);
   });
 
@@ -81,7 +84,35 @@ describe('elysiumCallMarks: Elysium call results from its API', () => {
     stubApi({}, []);
     const posted = new Date(NOW - H);
     const marks = await elysiumCallMarks([{ token: T, since: posted }], NOW);
-    expect(marks.get(callKey(T, posted))).toEqual({ symbol: null, now: null, peak: null });
+    expect(marks.get(ekey(T, posted))).toEqual({ symbol: null, now: null, peak: null });
+  });
+});
+
+describe('Solana calls (remote-market)', () => {
+  it('reads Solana tokens from the Solana API with the mint exactly as given, never lowercased', async () => {
+    const MINT = '2tBf8X2ji87GGxuddXZKabbaR6FEonXnSuDwTXaDG1XY';
+    const calls: string[] = [];
+    const posted = new Date(NOW - H);
+    stubApi(
+      {
+        [`/tokens/${MINT}/candles`]: { candles: [{ time: sec(posted.getTime()), high: 0.002 }] },
+        [`/tokens/${MINT}`]: { address: MINT, symbol: 'HUMANS', price_usd: 0.001, market_cap_usd: 1_000_000 },
+      },
+      calls,
+    );
+    vi.stubGlobal('fetch', (async (url: string) => {
+      const u = new URL(url);
+      expect(u.host).toBe('api-solana.rushr.trade');
+      const path = u.pathname + u.search;
+      calls.push(path);
+      if (path.startsWith(`/tokens/${MINT}/candles`)) return new Response(JSON.stringify({ candles: [{ time: sec(posted.getTime()), high: 0.002 }] }));
+      if (path === `/tokens/${MINT}`) return new Response(JSON.stringify({ address: MINT, symbol: 'HUMANS', price_usd: 0.001, market_cap_usd: 1_000_000 }));
+      return new Response('nope', { status: 404 });
+    }) as never);
+    expect(await remoteToken(SOLANA_CHAIN_ID, MINT)).toMatchObject({ symbol: 'HUMANS', priceUsd: 0.001, marketCapUsd: 1_000_000 });
+    const marks = await remoteCallMarks(SOLANA_CHAIN_ID, [{ token: MINT, since: posted }], NOW);
+    expect(marks.get(callKey(SOLANA_CHAIN_ID, MINT, posted))).toEqual({ symbol: 'HUMANS', now: 0.001, peak: 0.002 });
+    expect(calls.every((c) => c.includes(MINT))).toBe(true);
   });
 });
 

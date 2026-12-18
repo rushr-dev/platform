@@ -6,7 +6,7 @@ import { activeChain } from '@rushr/core';
 import { DAY_RANK_CONFIG, DEFAULT_RANK_CONFIG, rank, type Board, type ChainStats, type Leaderboard, type TokenAgg } from '@rushr/agents/leaderboard';
 import { leaderboardMembers, tokenAggs, WINDOW_MS, type AggMember, type Window } from '@rushr/agents/sql';
 import type { AgentsEnv } from './env';
-import { ELYSIUM_CHAIN_ID } from './elysium-market';
+import { ELYSIUM_CHAIN_ID } from './remote-market';
 import { expensiveRead, fail, flag, PRIVATE, publicCache, requireMember, type C, type Ctx } from './http';
 import { memberByRef } from './members';
 import { prizeEligible, prizeRules, seasonPool, type SeasonPrizeRules } from './season-prizes';

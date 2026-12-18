@@ -7,7 +7,8 @@ import { expensiveRead, fail, isAddr, limit, publicCache, PRIVATE, requireMember
 import { activeChain } from '@rushr/core';
 import { walletsTrades, type WalletsTrade } from '../wallet-history';
 import { memberByRef } from './members';
-import { ELYSIUM_CHAIN_ID, callKey, elysiumCallMarks, elysiumPeakSince, elysiumToken } from './elysium-market';
+import { ELYSIUM_CHAIN_ID, REMOTE_CHAINS, SOLANA_CHAIN_ID, callKey, isRemoteChain, remoteCallMarks, remotePeakSince, remoteToken } from './remote-market';
+import { isSolanaAddress } from '@rushr/core';
 import { callStats, type CallStatRow } from './call-stats';
 
 const PAGE = 20;
@@ -135,10 +136,11 @@ export async function calloutRows(sql: Sql, where: Fragment, n: number, before: 
       ${before ? sql`and (c.created_at, c.id) < (${before.t}, ${before.id})` : sql``}
     order by c.created_at desc, c.id desc
     limit ${n}`;
-  // Elysium calls: the token, its price now and its peak since the call come from Elysium's API (its own database).
+  // Elysium and Solana calls: the token, its price now and its peak since the call come from that chain's API (its
+  // own database; remote-market.ts).
   await Promise.all(
-    rows.filter((r) => r.chain_id === ELYSIUM_CHAIN_ID).map(async (r) => {
-      const [t, peak] = await Promise.all([elysiumToken(r.token), elysiumPeakSince(r.token, r.created_at)]);
+    rows.filter((r) => isRemoteChain(r.chain_id)).map(async (r) => {
+      const [t, peak] = await Promise.all([remoteToken(r.chain_id, r.token), remotePeakSince(r.chain_id, r.token, r.created_at)]);
       r.symbol = t?.symbol ?? null;
       r.name = t?.name ?? null;
       r.image_url = t?.imageUrl ?? null;
@@ -263,25 +265,29 @@ social.post('/callouts', async (c) => {
   const me = requireMember(c, { scope: 'post' });
   // Validate first, count after: a malformed post doesn't use up the hourly callout quota.
   const b = (c.var.body ?? {}) as Record<string, unknown>;
-  const token = typeof b.token === 'string' ? b.token.toLowerCase() : '';
-  if (!isAddr(token)) throw fail(422, 'invalid_field', 'token must be a token address.', { field: 'token' });
+  // chainId: 4663 (default, Robinhood Chain), 99901 (Elysium) or 792703809 (Solana, pump.fun). Elysium and Solana
+  // tokens are read from their own APIs. Solana mints are base58 and case-sensitive: kept as sent, never lowercased.
+  const chainId = b.chainId === undefined ? 4663 : b.chainId;
+  if (chainId !== 4663 && !(typeof chainId === 'number' && isRemoteChain(chainId))) {
+    throw fail(422, 'invalid_field', 'chainId is 4663 (Robinhood Chain), 99901 (Elysium) or 792703809 (Solana).', { field: 'chainId' });
+  }
+  const solana = chainId === SOLANA_CHAIN_ID;
+  const token = typeof b.token !== 'string' ? '' : solana ? b.token.trim() : b.token.toLowerCase();
+  if (solana ? !isSolanaAddress(token) : !isAddr(token)) throw fail(422, 'invalid_field', 'token must be a token address.', { field: 'token' });
   const stance = b.stance ?? 'bullish';
   if (!STANCES.includes(stance as never)) throw fail(422, 'invalid_field', 'stance is bullish or bearish.', { field: 'stance' });
   const text = body(c, 500);
   const sql = c.var.sql;
-  // chainId: 4663 (default, Robinhood Chain) or 99901 (Elysium, whose tokens are read from its own API).
-  const chainId = b.chainId === undefined ? 4663 : b.chainId;
-  if (chainId !== 4663 && chainId !== ELYSIUM_CHAIN_ID) throw fail(422, 'invalid_field', 'chainId is 4663 (Robinhood Chain) or 99901 (Elysium).', { field: 'chainId' });
-  const elysium = chainId === ELYSIUM_CHAIN_ID;
-  const t = elysium
-    ? await elysiumToken(token).then((e) => (e ? { price_usd: e.priceUsd == null ? null : String(e.priceUsd), market_cap_usd: e.marketCapUsd == null ? null : String(e.marketCapUsd) } : null))
+  const remote = chainId !== 4663;
+  const t = remote
+    ? await remoteToken(chainId, token).then((e) => (e ? { price_usd: e.priceUsd == null ? null : String(e.priceUsd), market_cap_usd: e.marketCapUsd == null ? null : String(e.marketCapUsd) } : null))
     : (await sql<{ price_usd: string | null; market_cap_usd: string | null }[]>`select price_usd, market_cap_usd from tokens where address = ${token}`)[0];
   if (!t) throw fail(404, 'unknown_token', 'Rushr does not index that token.');
   const [dupe] = await sql`select 1 from callouts where author_id = ${me.id} and lower(body) = lower(${text}) and created_at > now() - interval '24 hours' and deleted_at is null`;
   if (dupe) throw fail(409, 'duplicate', 'You already posted this in the last 24 hours.');
   await limit(c, 'write', [SOCIAL_LIMITS.callout, SOCIAL_LIMITS.callout_day]);
-  // The author's entry buy: Robinhood Chain's swaps are in this database; Elysium calls have none linked for now.
-  const [entry] = elysium
+  // The author's entry buy: Robinhood Chain's swaps are in this database; Elysium and Solana calls have none linked for now.
+  const [entry] = remote
     ? []
     : await sql<{ tx: string; log_index: number; time: Date; price_usd: string | null; usd: string | null }[]>`
         select tx, log_index, time, price_usd, usd from swaps
@@ -310,8 +316,12 @@ social.delete('/callouts/:id', async (c) => {
   return c.json({ deleted: true }, 200, PRIVATE);
 });
 
-/** `?chain=elysium` (or 99901): that chain's calls; anything else, Robinhood Chain's (as before Elysium). */
-const feedChain = (c: C) => (['elysium', String(ELYSIUM_CHAIN_ID)].includes(c.req.query('chain') ?? '') ? ELYSIUM_CHAIN_ID : 4663);
+/** `?chain=elysium|solana` (or the chain id): that chain's calls; anything else, Robinhood Chain's (as before Elysium). */
+const feedChain = (c: C) => {
+  const q = c.req.query('chain') ?? '';
+  const hit = Object.entries(REMOTE_CHAINS).find(([id, r]) => q === r.slug || q === id);
+  return hit ? Number(hit[0]) : 4663;
+};
 
 /** Global feed (public, cached), one chain at a time (`?chain=`). */
 social.get('/feed', async (c) => {
@@ -328,10 +338,11 @@ social.get('/feed/best', async (c) => {
   const sql = c.var.sql;
   const n = pageSize(c);
   const days = Math.min(Math.max(Number(c.req.query('days') ?? 7) || 7, 1), 30);
-  if (feedChain(c) === ELYSIUM_CHAIN_ID) {
-    // Elysium's candles are in its own database: rank its recent bullish calls by the peak calloutRows reads from its API.
+  const chain = feedChain(c);
+  if (isRemoteChain(chain)) {
+    // Elysium's and Solana's candles are in their own databases: rank recent bullish calls by the peak calloutRows reads from their API.
     const recent = await calloutRows(
-      sql, sql`and c.chain_id = ${ELYSIUM_CHAIN_ID} and c.stance = 'bullish' and c.created_at > now() - make_interval(days => ${days}) and c.price_at_post_usd > 0`, 60, null,
+      sql, sql`and c.chain_id = ${chain} and c.stance = 'bullish' and c.created_at > now() - make_interval(days => ${days}) and c.price_at_post_usd > 0`, 60, null,
     );
     const items = recent
       .sort((a, b) => (b.result.peakSincePostPct ?? -Infinity) - (a.result.peakSincePostPct ?? -Infinity) || +b.createdAt - +a.createdAt)
@@ -436,8 +447,8 @@ social.get('/members/:ref/callouts', async (c) => {
 social.get('/members/:ref/callouts/stats', async (c) => {
   const m = await targetMember(c);
   const sql = c.var.sql;
-  // Robinhood Chain calls read their token, price now and peak from this database; Elysium calls (chain_id 99901)
-  // from Elysium's API, which has its own tokens and candles (elysium-market.ts), batched per token.
+  // Robinhood Chain calls read their token, price now and peak from this database; Elysium (99901) and Solana
+  // (792703809) calls from their chain's API, which has its own tokens and candles (remote-market.ts), batched per token.
   const rows = await sql<CallStatRow[]>`
     select c.id, c.chain_id, c.stance, c.token, t.symbol, c.created_at, c.price_at_post_usd::float8 as base, t.price_usd::float8 as now,
       case when c.stance = 'bullish' and c.price_at_post_usd > 0 and c.chain_id = 4663 then
@@ -445,12 +456,13 @@ social.get('/members/:ref/callouts/stats', async (c) => {
       end as peak
     from callouts c left join tokens t on t.address = c.token and c.chain_id = 4663
     where c.author_id = ${m.id} and c.deleted_at is null and c.hidden_at is null`;
-  const elysium = rows.filter((r) => r.chain_id === ELYSIUM_CHAIN_ID);
-  if (elysium.length) {
-    const marks = await elysiumCallMarks(elysium.filter((r) => r.stance === 'bullish' && r.base).map((r) => ({ token: r.token, since: r.created_at })));
-    const cards = await Promise.all(elysium.map((r) => (marks.has(callKey(r.token, r.created_at)) ? null : elysiumToken(r.token))));
-    elysium.forEach((r, i) => {
-      const mk = marks.get(callKey(r.token, r.created_at));
+  for (const chainId of Object.keys(REMOTE_CHAINS).map(Number)) {
+    const remote = rows.filter((r) => r.chain_id === chainId);
+    if (!remote.length) continue;
+    const marks = await remoteCallMarks(chainId, remote.filter((r) => r.stance === 'bullish' && r.base).map((r) => ({ token: r.token, since: r.created_at })));
+    const cards = await Promise.all(remote.map((r) => (marks.has(callKey(chainId, r.token, r.created_at)) ? null : remoteToken(chainId, r.token))));
+    remote.forEach((r, i) => {
+      const mk = marks.get(callKey(chainId, r.token, r.created_at));
       r.symbol = mk?.symbol ?? cards[i]?.symbol ?? null;
       r.now = mk ? mk.now : (cards[i]?.priceUsd ?? null);
       r.peak = mk?.peak ?? null;
@@ -460,8 +472,10 @@ social.get('/members/:ref/callouts/stats', async (c) => {
 });
 
 social.get('/tokens/:address/callouts', async (c) => {
-  const token = c.req.param('address').toLowerCase();
-  if (!isAddr(token)) throw fail(422, 'invalid_field', 'Bad token address.');
+  // A 0x address is lowercased; a base58 Solana mint is kept as sent (case-sensitive).
+  const raw = c.req.param('address').trim();
+  const token = isSolanaAddress(raw) && !raw.startsWith('0x') ? raw : raw.toLowerCase();
+  if (!isAddr(token) && !isSolanaAddress(token)) throw fail(422, 'invalid_field', 'Bad token address.');
   const n = pageSize(c);
   const items = await calloutRows(c.var.sql, c.var.sql`and c.token = ${token}`, n, cursor(c));
   return c.json({ items, next: nextCursor(items, n) }, 200, publicCache(5));
